@@ -1,0 +1,201 @@
+import { invoke, Channel } from "@tauri-apps/api/core";
+export { invoke, Channel };
+export type Provider = {
+  id: string;
+  name: string;
+  base: string;
+  auth: string;
+  protocol: string;
+  raw: boolean;
+  stream: boolean;
+  models: string[];
+  header: string;
+  cache: string;
+};
+export type Message = {
+  role: string;
+  text: string;
+  image?: string;
+  thought?: string;
+  hidden?: boolean;
+  model?: string;
+  source?: string;
+  provider?: string;
+  events?: number;
+  usage?: Record<string, number>;
+  error?: string;
+  ms?: number;
+};
+export type Thread = {
+  id: string;
+  title: string;
+  source: "default" | "auto" | "manual";
+  provider: string;
+  model: string;
+  draft: string;
+  image?: string;
+  messages: Message[];
+  folder?: string;
+  trash?: boolean;
+  pin?: boolean;
+  archive?: boolean;
+  updated: number;
+  group: string;
+};
+export type Data = {
+  lang: number;
+  theme: number;
+  auto: boolean;
+  prompt: string;
+  current: string;
+  threads: Thread[];
+  defaultId: string;
+};
+export const initial: Data = {
+  lang: 0,
+  theme: 0,
+  auto: true,
+  prompt: "",
+  current: "",
+  threads: [],
+  defaultId: "",
+};
+export const uuid = () => crypto.randomUUID();
+export const create = (p?: Provider, folder?: string): Thread => {
+  const id = uuid();
+  return {
+    id,
+    group: id,
+    title: "",
+    source: "default",
+    provider: p?.id || "",
+    model: p?.models[0] || "",
+    draft: "",
+    messages: [],
+    updated: Date.now(),
+    folder,
+  };
+};
+export const clean = (s: string, n: number) =>
+  Array.from(s.replace(/\s+/g, " ").trim()).slice(0, n).join("");
+export const autoTitle = (s: string) =>
+  clean(
+    s.replace(/[*#_~`>]/g, "").replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, ""),
+    24,
+  );
+export const emptyProvider = (): Provider => ({
+  id: uuid(),
+  name: "",
+  base: "",
+  protocol: "chat",
+  auth: "bearer",
+  header: "X-Token",
+  cache: "default",
+  models: [],
+  stream: true,
+  raw: false,
+});
+export const protocols: Record<string, string> = {
+  chat: "OpenAI Chat Completions",
+  responses: "OpenAI Responses",
+  claude: "Anthropic Messages",
+};
+export const errorText = (e: string, n: number) => {
+  const rows: Record<string, string[]> = {
+    "HTTP 401": [
+      "密钥无效或无权限",
+      "金鑰無效或無權限",
+      "Invalid key or insufficient permissions",
+    ],
+    "HTTP 403": ["访问被拒绝", "存取被拒絕", "Access denied"],
+    "HTTP 404": [
+      "检查接口地址或手填模型",
+      "檢查介面位址或手動輸入模型",
+      "Check endpoint or enter model manually",
+    ],
+    "HTTP 429": [
+      "请求过于频繁，请稍后重试",
+      "請求過於頻繁，請稍後重試",
+      "Rate limited. Try again later.",
+    ],
+    "HTTP 400": [
+      "请求参数不兼容",
+      "請求參數不相容",
+      "Unsupported request parameters",
+    ],
+    https: [
+      "外部地址仅支持 HTTPS",
+      "外部位址僅支援 HTTPS",
+      "HTTPS required outside localhost",
+    ],
+    address: [
+      "请输入完整地址，不含密码或查询参数",
+      "請輸入完整位址，不含密碼或查詢參數",
+      "Enter a full URL without credentials or query parameters",
+    ],
+    network: [
+      "连接失败，请检查地址与网络",
+      "連線失敗，請檢查位址與網路",
+      "Connection failed. Check URL and network.",
+    ],
+    key: ["请填写密钥", "請填寫金鑰", "Enter your API key"],
+    rekey: [
+      "连接目标已变更，请重新输入密钥",
+      "連線目標已變更，請重新輸入金鑰",
+      "Destination changed. Enter the key again.",
+    ],
+    config: [
+      "请重新选择供应商和模型",
+      "請重新選擇供應商和模型",
+      "Select a valid provider and model",
+    ],
+    storage: ["本地存储出错", "本機儲存錯誤", "Local storage error"],
+    header: [
+      "请选择有效的 X- 自定义头",
+      "請選擇有效的 X- 自訂標頭",
+      "Use a valid custom X- header",
+    ],
+    empty: [
+      "未收到可展示内容",
+      "未收到可顯示內容",
+      "No displayable content received",
+    ],
+    interrupted: [
+      "连接中断，内容不完整",
+      "連線中斷，內容不完整",
+      "Connection interrupted. Partial reply.",
+    ],
+    timeout: ["请求超时", "請求逾時", "Request timed out"],
+    stopped: ["已停止", "已停止", "Stopped"],
+    limit: ["已达到输出上限", "已達輸出上限", "Output limit reached"],
+    tool: [
+      "需要工具，当前版本无法执行",
+      "需要工具，目前版本無法執行",
+      "Tool execution is not available in this build",
+    ],
+    format: ["响应格式不兼容", "回應格式不相容", "Unexpected response format"],
+    image: [
+      "仅支持 4 MB 以内的 PNG、JPEG 或 WebP",
+      "僅支援 4 MB 以內的 PNG、JPEG 或 WebP",
+      "Use PNG, JPEG or WebP up to 4 MB",
+    ],
+    size: ["数据过大，未保存", "資料過大，未儲存", "Data too large to save"],
+    upstream: ["上游返回错误", "上游回傳錯誤", "Provider returned an error"],
+  };
+  return (
+    (e.startsWith("HTTP") ? e + " " : "") +
+    (rows[e]?.[n] || ["操作失败", "操作失敗", "Operation failed"][n])
+  );
+};
+export function branch(c: Thread, count: number): Thread {
+  return {
+    ...c,
+    id: uuid(),
+    pin: false,
+    archive: false,
+    draft: "",
+    image: "",
+    messages: c.messages.slice(0, count),
+    updated: Date.now(),
+  };
+}

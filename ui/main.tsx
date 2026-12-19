@@ -1,10 +1,1199 @@
-import React from 'react'
-import {createRoot} from 'react-dom/client'
-import {Welcome,Language} from './base'
-import './style.css'
-function App(){
- const [lang,set]=React.useState(Number(localStorage.lang||0))
- const [panel,show]=React.useState('')
- return <main><div className="langtop"><Language lang={lang} change={v=>{set(v);localStorage.lang=v}}/></div><Welcome lang={lang} setup={()=>show('OpenAI Chat Completions')} folder={()=>show('Workspace')} enter={()=>show('Aether')}/>{panel&&<dialog open><button onClick={()=>show('')}>{panel} (M0)</button></dialog>}</main>
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { open } from "@tauri-apps/plugin-dialog";
+import { marked } from "marked";
+import DOMPurify from "dompurify";
+import { Welcome, Language, Icon, L } from "./base";
+import {
+  Provider,
+  Thread,
+  Message,
+  Data,
+  invoke,
+  Channel,
+  initial,
+  create,
+  branch,
+  autoTitle,
+  clean,
+  errorText,
+  protocols,
+  uuid,
+} from "./lib";
+import Wizard from "./wizard";
+import "./style.css";
+
+const md = (s: string) =>
+  DOMPurify.sanitize(marked.parse(s, { async: false }) as string, {
+    ALLOWED_TAGS: [
+      "p",
+      "strong",
+      "em",
+      "blockquote",
+      "code",
+      "pre",
+      "ul",
+      "ol",
+      "li",
+      "h1",
+      "h2",
+      "h3",
+      "h4",
+      "hr",
+      "table",
+      "thead",
+      "tbody",
+      "tr",
+      "td",
+      "th",
+      "del",
+      "br",
+      "a",
+    ],
+    ALLOWED_ATTR: [],
+  });
+type Layer =
+  | "welcome"
+  | "settings"
+  | "model"
+  | "wizard"
+  | "history"
+  | "folder"
+  | "";
+type Run = { id: string; thread: string; msg: Message };
+function App() {
+  const [d, set] = useState<Data>(initial),
+    [ps, providers] = useState<Provider[]>([]),
+    [loaded, ready] = useState(false);
+  const [layer, show] = useState<Layer>(""),
+    [editProvider, editing] = useState<Provider>(),
+    [rename, renaming] = useState(""),
+    [menu, options] = useState(""),
+    [query, find] = useState(""),
+    [tab, choose] = useState(""),
+    [run, running] = useState<Run>(),
+    [notice, notify] = useState(""),
+    [left, collapse] = useState(false),
+    [right, panel] = useState(false),
+    [dir, directory] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null),
+    picture = useRef<HTMLInputElement>(null),
+    timer = useRef<any>(0),
+    undo = useRef<(() => void) | null>(null),
+    follow = useRef(true),
+    list = useRef<HTMLDivElement>(null),
+    saveQueue = useRef(Promise.resolve()),
+    sending = useRef(false);
+  const lang = d.lang,
+    t = L(lang),
+    c = d.threads.find((x) => x.id === d.current),
+    p = ps.find((x) => x.id === c?.provider && x.models.includes(c.model));
+  const variants = d.threads.filter((x) => x.group === c?.group && !x.trash),
+    index = variants.findIndex((x) => x.id === c?.id);
+  const title = (x: Thread) => x.title || t("新建聊天", "新增對話", "New chat");
+  const label = t("新建聊天", "新增對話", "New chat"),
+    settings = t("设置", "設定", "Settings"),
+    history = t("搜索会话", "搜尋對話", "Search chats"),
+    connect = t("配置模型", "設定模型", "Connect a model"),
+    cancel = t("取消", "取消", "Cancel"),
+    stopLabel = t("停止", "停止", "Stop");
+  function toast(s: string, revert?: () => void) {
+    clearTimeout(timer.current);
+    undo.current = revert || null;
+    notify(s);
+    timer.current = setTimeout(() => notify(""), 5000);
+  }
+  const fail = (e: unknown) => toast(errorText(String(e), lang));
+  function update(part: Partial<Data>) {
+    set((old) => ({ ...old, ...part }));
+  }
+  function patch(id: string, part: Partial<Thread>) {
+    set((old) => ({
+      ...old,
+      threads: old.threads.map((x) => (x.id === id ? { ...x, ...part } : x)),
+    }));
+  }
+  function select(id: string) {
+    update({ current: id });
+    show("");
+    options("");
+    if (innerWidth < 960) collapse(false);
+    panel(false);
+    follow.current = true;
+    setTimeout(() => input.current?.focus(), 50);
+  }
+  function add(x: Thread) {
+    set((old) => ({ ...old, threads: [...old.threads, x], current: x.id }));
+    select(x.id);
+  }
+  function start(
+    folder?: string,
+    provider = ps.find((a) => a.id === d.defaultId) || ps[0],
+  ) {
+    add(create(provider, folder));
+  }
+  function settingsPage() {
+    show("settings");
+  }
+  function wizard(old?: Provider) {
+    editing(old);
+    show("wizard");
+  }
+  function search(filter = "") {
+    choose(filter);
+    find("");
+    show("history");
+  }
+  function setLanguage(v: number) {
+    update({ lang: v });
+  }
+  function switchTo(a: Provider, m: string) {
+    if (!c || run) return;
+    if (
+      a.id !== c.provider &&
+      c.messages.length &&
+      !confirm(
+        t(
+          "之后会将本分支历史（包括图片）发送至",
+          "之後會將本分支記錄（含圖片）傳送至",
+          "Future requests will send this branch including images to",
+        ) +
+          " " +
+          a.name +
+          " (" +
+          new URL(a.base).host +
+          "). " +
+          t(
+            "仅带正文和图片，缓存可能失效。继续？",
+            "僅傳送正文和圖片，快取可能失效。繼續？",
+            "Only text and images migrate. Cache reuse may change. Continue?",
+          ),
+      )
+    )
+      return;
+    patch(c.id, { provider: a.id, model: m });
+    show("");
+  }
+  function stop() {
+    if (run) invoke("stop", { id: run.id }).catch(fail);
+  }
+  useEffect(() => {
+    invoke<{ state: Partial<Data>; providers: Provider[] }>("load")
+      .then(({ state, providers: items }) => {
+        const data = { ...initial, ...state };
+        providers(items);
+        if (!data.threads.some((x) => x.id === data.current && !x.trash)) {
+          const x = create(
+            items.find((a) => a.id === data.defaultId) || items[0],
+          );
+          data.threads = [...data.threads, x];
+          data.current = x.id;
+        }
+        set(data);
+        if (!items.length) show("welcome");
+        ready(true);
+      })
+      .catch(fail);
+  }, []);
+  useEffect(() => {
+    if (!loaded) return;
+    document.documentElement.lang = ["zh-CN", "zh-TW", "en"][d.lang];
+    document.documentElement.dataset.theme = ["auto", "light", "dark"][d.theme];
+    saveQueue.current = saveQueue.current
+      .then(() => invoke<void>("save", { data: d }))
+      .catch(fail);
+  }, [loaded, d]);
+  useEffect(() => {
+    if (follow.current && list.current)
+      list.current.scrollTop = list.current.scrollHeight;
+  }, [run, c?.messages, c?.id]);
+  useEffect(() => {
+    let last = 0;
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      if (e.ctrlKey) {
+        const f: Record<string, () => void> = {
+          n: () => start(),
+          k: () => search(),
+          m: () => !run && show("model"),
+          b: () => collapse(!left),
+          j: () => panel(!right),
+          ".": stop,
+          ",": settingsPage,
+        };
+        const cmd = f[e.key.toLowerCase()];
+        if (cmd) {
+          e.preventDefault();
+          cmd();
+        }
+      }
+      if (e.key === "Escape") {
+        if (layer) show("");
+        else if (menu) options("");
+        else if (Date.now() - last < 600) stop();
+        else {
+          last = Date.now();
+          if (innerWidth < 960) {
+            collapse(false);
+            panel(false);
+          }
+        }
+      }
+      if (e.key === "F2" && c && !layer) {
+        e.preventDefault();
+        renaming(c.id);
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  function commit(x: Thread, raw: string) {
+    const s = clean(raw, 80);
+    renaming("");
+    if (!s || s === title(x)) return;
+    patch(x.id, { title: s, source: "manual" });
+    toast(t("已重命名", "已重新命名", "Renamed"), () =>
+      patch(x.id, { title: x.title, source: x.source }),
+    );
+  }
+  function editor(x: Thread) {
+    return (
+      <input
+        autoFocus
+        className="rename"
+        aria-label={t("会话名称", "對話名稱", "Chat title")}
+        defaultValue={title(x)}
+        onFocus={(e) => e.target.select()}
+        onBlur={(e) => {
+          if (!e.currentTarget.dataset.skip) commit(x, e.currentTarget.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            e.currentTarget.dataset.skip = "true";
+            renaming("");
+          }
+        }}
+      />
+    );
+  }
+  async function send(
+    base: Thread,
+    history: Message[],
+    plain = false,
+    asBranch = false,
+  ) {
+    if (sending.current || !p) return;
+    sending.current = true;
+    follow.current = true;
+    const thread = asBranch ? branch(base, history.length) : base;
+    const first = history[0];
+    const x = {
+      ...thread,
+      draft: "",
+      image: "",
+      messages: history,
+      updated: Date.now(),
+    };
+    if (d.auto && x.source === "default" && first) {
+      x.title = autoTitle(first.text) || t("图片", "圖片", "Image");
+      x.source = "auto";
+    }
+    if (asBranch) add(x);
+    else patch(x.id, x);
+    const id = uuid(),
+      channel = new Channel<Partial<Message>>(),
+      startTime = Date.now();
+    let msg: Message = {
+      role: "assistant",
+      text: "",
+      model: x.model,
+      source: p.name,
+      provider: p.id,
+    };
+    running({ id, thread: x.id, msg });
+    channel.onmessage = (v) => {
+      msg = { ...msg, ...v };
+      running((old) => (old?.id === id ? { id, thread: x.id, msg } : old));
+    };
+    try {
+      const result = await invoke<Partial<Message>>("chat", {
+        id,
+        provider: p.id,
+        model: x.model,
+        history: history
+          .filter((m) => !m.error && (m.text || m.image))
+          .map((m) => ({ role: m.role, text: m.text, image: m.image || "" })),
+        prompt: d.prompt,
+        plain,
+        channel,
+      });
+      msg = { ...msg, ...result };
+    } catch (e) {
+      msg = { ...msg, error: String(e) };
+    } finally {
+      patch(x.id, {
+        messages: [...history, { ...msg, ms: Date.now() - startTime }],
+      });
+      running(undefined);
+      sending.current = false;
+    }
+  }
+  function submit() {
+    if (!c || run || (!c.draft.trim() && !c.image)) return;
+    if (!p) {
+      wizard();
+      return;
+    }
+    if (
+      c.image &&
+      !confirm(
+        t("将此图片发送到", "將此圖片傳送至", "Send this image to") +
+          " " +
+          p.name +
+          " (" +
+          new URL(p.base).host +
+          ")?",
+      )
+    )
+      return;
+    send(c, [...c.messages, { role: "user", text: c.draft, image: c.image }]);
+  }
+  function fork(i: number, edit = false) {
+    if (!c || run) return;
+    const b = branch(c, edit ? i : i + 1);
+    if (edit) {
+      b.draft = c.messages[i].text;
+      b.image = c.messages[i].image;
+    }
+    add(b);
+    toast(
+      t(
+        "已新建分支，原会话已保留",
+        "已新增分支，原對話已保留",
+        "New branch created. Original kept.",
+      ),
+    );
+  }
+  function attach(file?: File) {
+    if (!file || !c) return;
+    if (
+      !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
+      file.size > 4194304
+    ) {
+      fail("image");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => patch(c.id, { image: String(reader.result) });
+    reader.readAsDataURL(file);
+  }
+  async function folder() {
+    try {
+      const path = await open({ directory: true, multiple: false });
+      if (path) {
+        directory(path);
+        show("folder");
+      }
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function done(a: Provider) {
+    providers((xs) => [...xs.filter((x) => x.id !== a.id), a]);
+    update({ defaultId: a.id });
+    if (c && !c.messages.length && !run) {
+      patch(c.id, { provider: a.id, model: a.models[0] });
+      select(c.id);
+    } else if (!editProvider) start(undefined, a);
+    else show("settings");
+  }
+  function hide(x: Thread) {
+    if (
+      !confirm(
+        t("移到回收站？", "移到資源回收筒？", "Move to trash?") +
+          " " +
+          title(x),
+      )
+    )
+      return;
+    patch(x.id, { trash: true });
+    if (c?.id === x.id) start();
+    options("");
+  }
+  function icon(
+    name: React.ComponentProps<typeof Icon>["name"],
+    hint: string,
+    fn: () => void,
+    disabled = false,
+  ) {
+    return (
+      <button
+        type="button"
+        title={hint}
+        aria-label={hint}
+        onClick={fn}
+        disabled={disabled}
+      >
+        <Icon name={name} />
+      </button>
+    );
+  }
+  function threadRow(x: Thread) {
+    const sibling = d.threads.filter((a) => !a.trash && a.group === x.group);
+    return (
+      <div
+        key={x.id}
+        className={"thread " + (x.id === c?.id ? "active" : "")}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          options(x.id);
+        }}
+      >
+        {rename === "s" + x.id ? (
+          editor(x)
+        ) : (
+          <button
+            className="item"
+            onClick={() => select(x.id)}
+            onDoubleClick={() => renaming("s" + x.id)}
+            onKeyDown={(e) => {
+              if (e.key === "F2") {
+                e.stopPropagation();
+                renaming("s" + x.id);
+              }
+            }}
+          >
+            <Icon name={x.folder ? "Folder" : "MessageCircle"} />
+            <span>{title(x)}</span>
+            {sibling.length > 1 && (
+              <small>
+                {sibling.indexOf(x) + 1}/{sibling.length}
+              </small>
+            )}
+            {run?.thread === x.id && <i className="dot" />}
+          </button>
+        )}
+        {icon("MoreHorizontal", t("更多", "更多", "More"), () =>
+          options(menu === x.id ? "" : x.id),
+        )}
+        {menu === x.id && (
+          <div className="menu">
+            <button
+              onClick={() => {
+                options("");
+                renaming("s" + x.id);
+              }}
+            >
+              <Icon name="FilePenLine" />
+              {t("重命名", "重新命名", "Rename")}
+            </button>
+            <button
+              onClick={() => {
+                patch(x.id, { pin: !x.pin });
+                options("");
+              }}
+            >
+              <Icon name="Pin" />
+              {x.pin
+                ? t("取消置顶", "取消置頂", "Unpin")
+                : t("置顶", "置頂", "Pin")}
+            </button>
+            <button
+              disabled={run?.thread === x.id}
+              onClick={() => {
+                patch(x.id, { archive: true });
+                options("");
+                if (c?.id === x.id) start();
+              }}
+            >
+              <Icon name="Archive" />
+              {t("归档", "封存", "Archive")}
+            </button>
+            <button
+              disabled={run?.thread === x.id}
+              className="danger"
+              onClick={() => hide(x)}
+            >
+              <Icon name="Trash2" />
+              {t("删除", "刪除", "Delete")}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (!loaded || !c) return <div className="welcome">{notice || "Aether"}</div>;
+  const threads = d.threads
+    .filter((x) => !x.trash && !x.archive)
+    .sort((a, b) => b.updated - a.updated);
+  const currentRun = run?.thread === c.id;
+  const messages = currentRun ? [...c.messages, run!.msg] : c.messages;
+  const chooseModel = t("选择模型", "選擇模型", "Select model"),
+    regenerate = t("重新生成", "重新產生", "Regenerate"),
+    newBranch = t("从这里新建分支", "從這裡新增分支", "Branch from here");
+  const language = <Language lang={lang} change={setLanguage} />;
+  const close = () => {
+    show(ps.length ? "" : "welcome");
+    options("");
+  };
+  const hasPanel = layer && layer !== "welcome";
+  return (
+    <>
+      {layer === "welcome" ? (
+        <>
+          <div className="langtop">{language}</div>
+          <Welcome
+            lang={lang}
+            setup={() => wizard()}
+            folder={folder}
+            enter={() => show("")}
+          />
+        </>
+      ) : (
+        <div
+          className={
+            "shell " + (left ? "toggle " : "") + (right ? "withPanel" : "")
+          }
+        >
+          {left && (
+            <button
+              className="scrim"
+              onClick={() => collapse(false)}
+              aria-label={cancel}
+            />
+          )}
+          <aside>
+            <div className="brand">
+              <i>
+                <Icon name="logo" size={22} />
+              </i>
+              <span>Aether</span>
+              <div className="grow" />
+              {icon(
+                "PanelLeft",
+                t("折叠导航", "摺疊導覽", "Toggle sidebar"),
+                () => collapse(!left),
+              )}
+            </div>
+            <div className="row top">
+              <button className="primary" onClick={() => start()} title={label}>
+                <Icon name="Plus" />
+                <span>{label}</span>
+              </button>
+              {icon("Search", history, () => search())}
+            </div>
+            <nav>
+              {[true, false].map((pin) => {
+                const group = threads.filter((x) => !!x.pin === pin);
+                return group.length ? (
+                  <React.Fragment key={String(pin)}>
+                    <h3>
+                      {pin
+                        ? t("置顶", "置頂", "Pinned")
+                        : t("最近使用", "最近使用", "Recent")}
+                    </h3>
+                    {group.map(threadRow)}
+                  </React.Fragment>
+                ) : null;
+              })}
+            </nav>
+            <div className="foot">
+              <button
+                onClick={folder}
+                title={t("打开文件夹", "開啟資料夾", "Open folder")}
+              >
+                <Icon name="FolderOpen" />
+                <span>{t("打开文件夹", "開啟資料夾", "Open folder")}</span>
+              </button>
+              <button
+                onClick={() => search("archive")}
+                title={t(
+                  "归档与回收站",
+                  "封存與資源回收筒",
+                  "Archive and trash",
+                )}
+              >
+                <Icon name="Archive" />
+                <span>
+                  {t("归档与回收站", "封存與資源回收筒", "Archive and trash")}
+                </span>
+              </button>
+              {language}
+              <button onClick={settingsPage} title={settings}>
+                <Icon name="Settings2" />
+                <span>{settings}</span>
+              </button>
+            </div>
+          </aside>
+          <main>
+            <header>
+              <div className="hamb">
+                {icon("Menu", t("导航", "導覽", "Navigation"), () =>
+                  collapse(!left),
+                )}
+              </div>
+              {rename === c.id ? (
+                editor(c)
+              ) : (
+                <button
+                  className="title"
+                  onClick={() => renaming(c.id)}
+                  title={t("重命名会话", "重新命名對話", "Rename chat")}
+                >
+                  {title(c)}
+                </button>
+              )}
+              {variants.length > 1 && (
+                <div className="row branches">
+                  {icon(
+                    "ChevronLeft",
+                    t("上个分支", "上個分支", "Previous branch"),
+                    () => select(variants[index - 1].id),
+                    index < 1,
+                  )}
+                  {index + 1}/{variants.length}
+                  {icon(
+                    "ChevronRight",
+                    t("下个分支", "下個分支", "Next branch"),
+                    () => select(variants[index + 1].id),
+                    index === variants.length - 1,
+                  )}
+                </div>
+              )}
+              <div className="grow" />
+              {run ? (
+                <>
+                  <button className="status" onClick={() => select(run.thread)}>
+                    <i className="dot" />
+                    {t("运行中", "執行中", "Running")}
+                  </button>
+                  <button className="red" onClick={stop}>
+                    <Icon name="Square" />
+                    {stopLabel}
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="pick"
+                  onClick={() =>
+                    ps.length ? (find(""), show("model")) : wizard()
+                  }
+                >
+                  <span>{p ? p.name + " / " + c.model : chooseModel}</span>
+                  <Icon name="ChevronDown" />
+                </button>
+              )}
+              {icon(
+                "PanelRight",
+                t("会话详情", "對話詳細資訊", "Chat details"),
+                () => panel(!right),
+              )}
+            </header>
+            <div
+              className="messages"
+              ref={list}
+              aria-busy={currentRun}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                follow.current =
+                  el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+              }}
+            >
+              {!messages.length && (
+                <div className="empty">
+                  <Icon name="logo" size={34} />
+                  <h2>
+                    {t(
+                      "有什么可以帮你？",
+                      "有什麼可以幫你？",
+                      "How can I help?",
+                    )}
+                  </h2>
+                  {c.folder && <small>{c.folder}</small>}
+                  {!p && (
+                    <button className="link" onClick={() => wizard()}>
+                      {connect}
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="column">
+                {messages.map((m, i) => {
+                  const user = m.role === "user",
+                    live = currentRun && i === messages.length - 1;
+                  return (
+                    <article
+                      key={c.id + "-" + i}
+                      className={user ? "user" : "assistant"}
+                    >
+                      {m.image && (
+                        <img
+                          src={m.image}
+                          alt={t("附件", "附件", "Attachment")}
+                        />
+                      )}
+                      {(m.thought || m.hidden) && (
+                        <details>
+                          <summary>
+                            <Icon name="Lightbulb" />
+                            {t(
+                              "服务端返回的思考内容",
+                              "服務端提供的思考內容",
+                              "Provider reasoning or summary",
+                            )}
+                          </summary>
+                          <pre>
+                            {m.thought}
+                            {m.hidden
+                              ? t(
+                                  "部分内容已隐藏",
+                                  "部分內容已隱藏",
+                                  "Some content is hidden",
+                                )
+                              : ""}
+                          </pre>
+                        </details>
+                      )}
+                      {user ? (
+                        <div className="bubble">{m.text}</div>
+                      ) : (
+                        <div
+                          className="markdown"
+                          dangerouslySetInnerHTML={{ __html: md(m.text) }}
+                        />
+                      )}
+                      {live && !m.text && (
+                        <span className="busy">
+                          {t("等待回复…", "等候回覆…", "Waiting for a reply…")}
+                        </span>
+                      )}
+                      {m.error && (
+                        <div className="diagnostic" role="alert">
+                          <Icon name="AlertTriangle" />
+                          {errorText(m.error, lang)}
+                          <small>
+                            {m.events ?? 0} {t("个事件", "個事件", "events")}
+                          </small>
+                          <button
+                            disabled={!!run || !p}
+                            onClick={() =>
+                              send(c, c.messages.slice(0, i), true, true)
+                            }
+                          >
+                            {t(
+                              "非流式重试",
+                              "非串流重試",
+                              "Retry without stream",
+                            )}
+                          </button>
+                        </div>
+                      )}
+                      {!live && (
+                        <div className="actions">
+                          {!user && (
+                            <small>
+                              {m.model} · {m.source} · {m.ms} ms
+                            </small>
+                          )}
+                          {icon("Copy", t("复制", "複製", "Copy"), () =>
+                            navigator.clipboard
+                              .writeText(m.text)
+                              .then(() =>
+                                toast(t("已复制", "已複製", "Copied")),
+                              )
+                              .catch(fail),
+                          )}
+                          {user
+                            ? icon(
+                                "FilePenLine",
+                                t("编辑并分支", "編輯並分支", "Edit in branch"),
+                                () => fork(i, true),
+                                !!run,
+                              )
+                            : icon(
+                                "RefreshCw",
+                                regenerate,
+                                () =>
+                                  send(c, c.messages.slice(0, i), false, true),
+                                !!run || !p,
+                              )}
+                          <button
+                            disabled={!!run}
+                            onClick={() => fork(i)}
+                            title={newBranch}
+                          >
+                            <Icon name="Plus" size={14} />
+                            {newBranch}
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+            <section className="compose">
+              <div className="entry">
+                {c.image && (
+                  <div className="row">
+                    <img src={c.image} alt="" />
+                    {icon("X", cancel, () => patch(c.id, { image: "" }))}
+                  </div>
+                )}
+                <textarea
+                  ref={input}
+                  value={c.draft}
+                  placeholder={t(
+                    "输入消息，Shift+Enter 换行",
+                    "輸入訊息，Shift+Enter 換行",
+                    "Message Aether, Shift+Enter for a new line",
+                  )}
+                  onChange={(e) => patch(c.id, { draft: e.target.value })}
+                  onPaste={(e) => {
+                    if (e.clipboardData.files.length) {
+                      e.preventDefault();
+                      attach(e.clipboardData.files[0]);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      submit();
+                    }
+                    if (e.key === "ArrowUp" && !c.draft) {
+                      let n = c.messages.map((m) => m.role).lastIndexOf("user");
+                      if (n >= 0) fork(n, true);
+                    }
+                  }}
+                />
+                <div className="row">
+                  <input
+                    hidden
+                    type="file"
+                    ref={picture}
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => {
+                      attach(e.target.files?.[0]);
+                      e.target.value = "";
+                    }}
+                  />
+                  {icon(
+                    "Paperclip",
+                    t("添加图片", "新增圖片", "Add image"),
+                    () => picture.current?.click(),
+                  )}
+                  <button className="quiet" onClick={settingsPage}>
+                    <Icon name="Settings2" />
+                    {t("提示词", "提示詞", "Prompt")}
+                  </button>
+                  <div className="grow" />
+                  {run ? (
+                    <button className="red" onClick={stop}>
+                      <Icon name="Square" />
+                      {stopLabel}
+                    </button>
+                  ) : (
+                    <button
+                      className="primary"
+                      onClick={() => (p ? submit() : wizard())}
+                      disabled={!!p && !(c.draft.trim() || c.image)}
+                    >
+                      <Icon name={p ? "ArrowUp" : "Plug"} />
+                      {p ? t("发送", "傳送", "Send") : connect}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </section>
+          </main>
+          {right && (
+            <section className="panel">
+              <h2>
+                {t("会话详情", "對話詳細資訊", "Chat details")}
+                {icon("X", cancel, () => panel(false))}
+              </h2>
+              <p>{title(c)}</p>
+              <small>{c.folder}</small>
+              {c.folder && (
+                <button onClick={() => patch(c.id, { folder: "" })}>
+                  {t("移除关联", "移除關聯", "Unlink folder")}
+                </button>
+              )}
+              <h3>{t("分支", "分支", "Branches")}</h3>
+              {variants.map((x, i) => (
+                <button
+                  key={x.id}
+                  className={"row option " + (x.id === c.id ? "selected" : "")}
+                  onClick={() => select(x.id)}
+                >
+                  {i + 1}. {title(x)}
+                </button>
+              ))}
+              <h3>{t("最近一轮用量", "最近一輪用量", "Last request usage")}</h3>
+              <pre>
+                {JSON.stringify(
+                  c.messages.filter((x) => x.role === "assistant").at(-1)
+                    ?.usage,
+                  null,
+                  2,
+                )?.replace(/^null$/, t("未知", "未知", "Unknown")) ||
+                  t("未知", "未知", "Unknown")}
+              </pre>
+            </section>
+          )}
+        </div>
+      )}
+      {hasPanel && (
+        <div
+          className="overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) show("");
+          }}
+        >
+          {layer === "wizard" ? (
+            <Wizard
+              lang={lang}
+              current={editProvider}
+              complete={done}
+              close={close}
+            />
+          ) : (
+            <section role="dialog" className="modal">
+              <h2>
+                {layer === "settings"
+                  ? settings
+                  : layer === "model"
+                    ? chooseModel
+                    : layer === "folder"
+                      ? t("关联文件夹", "關聯資料夾", "Link folder")
+                      : history}
+                {icon("X", cancel, () => show(""))}
+              </h2>
+              {layer === "folder" && (
+                <>
+                  <p>{dir}</p>
+                  <small>
+                    {t(
+                      "此版本仅关联会话，不读取或上传文件。",
+                      "此版本僅關聯對話，不讀取或上傳檔案。",
+                      "This build only links the chat. No files are read or uploaded.",
+                    )}
+                  </small>
+                  <button className="primary" onClick={() => start(dir)}>
+                    {label}
+                  </button>
+                </>
+              )}
+              {layer === "settings" && (
+                <>
+                  <div className="row">
+                    {language}
+                    <div className="grow" />
+                    <select
+                      aria-label={t("主题", "主題", "Theme")}
+                      value={d.theme}
+                      onChange={(e) => update({ theme: +e.target.value })}
+                    >
+                      {[
+                        t("跟随系统", "跟隨系統", "System"),
+                        t("浅色", "淺色", "Light"),
+                        t("深色", "深色", "Dark"),
+                      ].map((s, i) => (
+                        <option value={i} key={i}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <h3>
+                    {t("供应商与模型", "供應商與模型", "Providers and models")}
+                  </h3>
+                  {ps.map((a) => (
+                    <div key={a.id} className="row">
+                      <button
+                        disabled={!!run}
+                        className="option row"
+                        onClick={() => wizard(a)}
+                      >
+                        {a.name} · {protocols[a.protocol]} ({a.models.length}){" "}
+                        <Icon name="FilePenLine" />
+                      </button>
+                      {icon(
+                        "Trash2",
+                        t("移除供应商", "移除供應商", "Remove provider"),
+                        async () => {
+                          if (
+                            confirm(
+                              t(
+                                "移除供应商和密钥？",
+                                "移除供應商和金鑰？",
+                                "Delete provider and credentials?",
+                              ),
+                            )
+                          ) {
+                            try {
+                              await invoke("forget", { id: a.id });
+                              providers(ps.filter((x) => x.id !== a.id));
+                            } catch (e) {
+                              fail(e);
+                            }
+                          }
+                        },
+                        !!run,
+                      )}
+                    </div>
+                  ))}
+                  <button
+                    className="option row"
+                    disabled={!!run}
+                    onClick={() => wizard()}
+                  >
+                    <Icon name="Plus" />
+                    {connect}
+                  </button>
+                  <h3>{t("会话命名", "對話命名", "Chat titles")}</h3>
+                  <label className="row">
+                    <input
+                      type="checkbox"
+                      checked={d.auto}
+                      onChange={(e) => update({ auto: e.target.checked })}
+                    />
+                    {t(
+                      "截取首条消息，最多 24 字",
+                      "截取首則訊息，最多 24 字",
+                      "Use first 24 characters of first message",
+                    )}
+                  </label>
+                  <label>
+                    {t(
+                      "全局系统提示词",
+                      "全域系統提示詞",
+                      "Global system prompt",
+                    )}
+                    <textarea
+                      rows={5}
+                      value={d.prompt}
+                      onChange={(e) => update({ prompt: e.target.value })}
+                    />
+                  </label>
+                  <small>
+                    {t(
+                      "聊天和图片保存在本机，API 密钥由 Windows DPAPI 保护。",
+                      "對話與圖片儲存在本機，API 金鑰由 Windows DPAPI 保護。",
+                      "Chats and images are stored locally. Keys use Windows DPAPI.",
+                    )}
+                  </small>
+                </>
+              )}
+              {(layer === "model" || layer === "history") && (
+                <input
+                  autoFocus
+                  placeholder={layer === "model" ? chooseModel : history}
+                  value={query}
+                  onChange={(e) => find(e.target.value)}
+                />
+              )}
+              {layer === "model" && (
+                <>
+                  {ps.map((a) => (
+                    <section key={a.id}>
+                      <h3>
+                        {a.name} · {protocols[a.protocol]}
+                      </h3>
+                      {a.models
+                        .filter((m) =>
+                          (m + a.name)
+                            .toLowerCase()
+                            .includes(query.toLowerCase()),
+                        )
+                        .map((m) => (
+                          <button
+                            key={m}
+                            className="row option"
+                            disabled={!!run}
+                            onClick={() => switchTo(a, m)}
+                          >
+                            {m}
+                            {p?.id === a.id && m === c.model && (
+                              <Icon name="Check" />
+                            )}
+                          </button>
+                        ))}
+                    </section>
+                  ))}
+                  <button onClick={settingsPage}>{settings}</button>
+                </>
+              )}
+              {layer === "history" && (
+                <>
+                  <div className="row">
+                    {["", "archive", "trash"].map((f, i) => (
+                      <button
+                        key={i}
+                        className={tab === f ? "active" : ""}
+                        onClick={() => choose(f)}
+                      >
+                        {
+                          [
+                            t("最近", "最近", "Recent"),
+                            t("归档", "封存", "Archive"),
+                            t("回收站", "資源回收筒", "Trash"),
+                          ][i]
+                        }
+                      </button>
+                    ))}
+                  </div>
+                  {d.threads
+                    .filter(
+                      (x) =>
+                        (x.trash ? "trash" : x.archive ? "archive" : "") ===
+                          tab &&
+                        [title(x), ...x.messages.map((m) => m.text)]
+                          .join(" ")
+                          .toLowerCase()
+                          .includes(query.toLowerCase()),
+                    )
+                    .map((x) => (
+                      <div className="row" key={x.id}>
+                        <button
+                          className="row option"
+                          onClick={() => {
+                            patch(x.id, { archive: false, trash: false });
+                            select(x.id);
+                          }}
+                        >
+                          {title(x)}
+                          <small>{new Date(x.updated).toLocaleString()}</small>
+                          {tab && t("恢复", "還原", "Restore")}
+                        </button>
+                      </div>
+                    ))}
+                </>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+      {notice && (
+        <div role="status" className="toast">
+          {notice}
+          {undo.current && (
+            <button
+              onClick={() => {
+                undo.current?.();
+                notify("");
+              }}
+            >
+              {t("撤销", "復原", "Undo")}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+createRoot(document.querySelector("#root")!).render(<App />);

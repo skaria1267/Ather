@@ -1,5 +1,233 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod network;
+mod secret;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::Mutex};
+use tauri::{Manager, State};
+use tokio::sync::oneshot;
+type Result<T> = std::result::Result<T, String>;
+struct Store {
+    db: Mutex<Connection>,
+    runs: Mutex<HashMap<String, oneshot::Sender<()>>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Provider {
+    id: String,
+    name: String,
+    base: String,
+    protocol: String,
+    auth: String,
+    header: String,
+    models: Vec<String>,
+    stream: bool,
+    raw: bool,
+    cache: String,
+}
+#[derive(Deserialize, Serialize)]
+struct Msg {
+    role: String,
+    text: String,
+    #[serde(default)]
+    image: String,
+}
+
+fn init(db: &Connection) -> Result<()> {
+    db.execute_batch("PRAGMA secure_delete=ON;
+ CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY,config TEXT NOT NULL,secret BLOB NOT NULL);
+ CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY,data TEXT NOT NULL);
+ INSERT OR IGNORE INTO state VALUES(1,'{}');
+ PRAGMA user_version=1;").map_err(|_|"storage".to_string())
+}
+impl Store {
+    fn db(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.db.lock().map_err(|_| "storage".into())
+    }
+    fn read(&self, id: &str) -> Result<(Provider, Vec<u8>)> {
+        let (s, b): (String, Vec<u8>) = self
+            .db()?
+            .query_row(
+                "SELECT config,secret FROM providers WHERE id=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| "config")?;
+        Ok((serde_json::from_str(&s).map_err(|_| "storage")?, b))
+    }
+    fn key(&self, p: &Provider, key: String) -> Result<String> {
+        network::endpoints(p)?;
+        if p.auth == "none" {
+            return Ok(String::new());
+        }
+        if !key.trim().is_empty() {
+            return Ok(key.trim().to_owned());
+        }
+        let (old, b) = self.read(&p.id).map_err(|_| "key")?;
+        if old.base != p.base
+            || old.protocol != p.protocol
+            || old.raw != p.raw
+            || old.auth != p.auth
+            || old.header != p.header
+        {
+            return Err("rekey".into());
+        }
+        if b.is_empty() {
+            return Err("key".into());
+        }
+        secret::decrypt(&b)
+    }
+}
+#[tauri::command]
+fn load(store: State<Store>) -> Result<Value> {
+    let db = store.db()?;
+    let data: String = db
+        .query_row("SELECT data FROM state WHERE id=1", [], |r| r.get(0))
+        .map_err(|_| "storage")?;
+    let mut st = db
+        .prepare("SELECT config FROM providers ORDER BY rowid")
+        .map_err(|_| "storage")?;
+    let rows = st
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|_| "storage")?;
+    let mut ps = vec![];
+    for row in rows {
+        ps.push(
+            serde_json::from_str::<Provider>(&row.map_err(|_| "storage")?)
+                .map_err(|_| "storage")?,
+        )
+    }
+    Ok(json!({"providers":ps,"state":serde_json::from_str::<Value>(&data).map_err(|_|"storage")?}))
+}
+#[tauri::command]
+fn save(store: State<Store>, data: Value) -> Result<()> {
+    let s = data.to_string();
+    if s.len() > 64 * 1024 * 1024 {
+        return Err("size".into());
+    }
+    store
+        .db()?
+        .execute("UPDATE state SET data=? WHERE id=1", [s])
+        .map_err(|_| "storage")?;
+    Ok(())
+}
+#[tauri::command]
+fn configure(store: State<Store>, p: Provider, key: String) -> Result<()> {
+    if p.id.is_empty()
+        || p.name.trim().is_empty()
+        || p.models.is_empty()
+        || p.models.iter().any(|m| m.trim().is_empty())
+    {
+        return Err("config".into());
+    }
+    let k = store.key(&p, key)?;
+    let b = if k.is_empty() {
+        vec![]
+    } else {
+        secret::encrypt(&k)?
+    };
+    store
+        .db()?
+        .execute(
+            "INSERT OR REPLACE INTO providers VALUES(?,?,?)",
+            params![p.id, serde_json::to_string(&p).map_err(|_| "config")?, b],
+        )
+        .map_err(|_| "storage")?;
+    Ok(())
+}
+#[tauri::command]
+fn forget(store: State<Store>, id: String) -> Result<()> {
+    store
+        .db()?
+        .execute("DELETE FROM providers WHERE id=?", [id])
+        .map_err(|_| "storage")?;
+    Ok(())
+}
+#[tauri::command]
+fn resolve(p: Provider) -> Result<String> {
+    Ok(network::endpoints(&p)?.0)
+}
+#[tauri::command]
+async fn models(store: State<'_, Store>, p: Provider, key: String) -> Result<Vec<String>> {
+    let k = store.key(&p, key)?;
+    network::models(p, k).await
+}
+#[tauri::command]
+fn stop(store: State<Store>, id: String) -> Result<()> {
+    if let Some(tx) = store.runs.lock().map_err(|_| "storage")?.remove(&id) {
+        let _ = tx.send(());
+    }
+    Ok(())
+}
+#[tauri::command]
+async fn chat(
+    store: State<'_, Store>,
+    id: String,
+    provider: String,
+    model: String,
+    history: Vec<Msg>,
+    prompt: String,
+    plain: bool,
+    channel: tauri::ipc::Channel<Value>,
+) -> Result<Value> {
+    let (p, _) = store.read(&provider)?;
+    if !p.models.contains(&model) || history.is_empty() {
+        return Err("config".into());
+    }
+    let k = store.key(&p, String::new())?;
+    let (tx, rx) = oneshot::channel();
+    store
+        .runs
+        .lock()
+        .map_err(|_| "storage")?
+        .insert(id.clone(), tx);
+    let result = tokio::select! {
+    _=rx=>Err("stopped".into()),
+    r=network::send(p,k,model,history,prompt,plain,channel)=>r
+    };
+    store.runs.lock().map_err(|_| "storage")?.remove(&id);
+    result
+}
 fn main() {
-    tauri::Builder::default().plugin(tauri_plugin_dialog::init())
-        .run(tauri::generate_context!()).expect("Aether startup failed");
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let dir = app.path().app_local_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let db = Connection::open(dir.join("aether.sqlite"))?;
+            init(&db).map_err(std::io::Error::other)?;
+            app.manage(Store {
+                db: Mutex::new(db),
+                runs: Mutex::default(),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            load, save, configure, forget, resolve, models, chat, stop
+        ])
+        .run(tauri::generate_context!())
+        .expect("Aether startup failed");
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sqlite_reopen() {
+        let db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        db.execute("UPDATE state SET data='saved'", []).unwrap();
+        init(&db).unwrap();
+        assert_eq!(
+            db.query_row("SELECT data FROM state", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "saved"
+        );
+    }
+    #[test]
+    fn secret_roundtrip() {
+        let data = secret::encrypt("test-value").unwrap();
+        assert_ne!(data, b"test-value");
+        assert_eq!(secret::decrypt(&data).unwrap(), "test-value");
+    }
 }
