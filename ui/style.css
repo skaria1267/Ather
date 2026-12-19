@@ -898,7 +898,7 @@ footer {
 .advanced {
   margin: 12px 0;
   padding: 12px;
-  background: var(--surface-2);
+  background: var(--sub);
   border-radius: 8px;
 }
 .advanced summary {

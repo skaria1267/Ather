@@ -372,22 +372,26 @@ pub fn dropped(path: String) -> Result<Value> {
 
 #[test]
 fn blocks_junctions_and_hardlinks() {
-    let d = tempfile::tempdir().unwrap();
-    let external = tempfile::tempdir().unwrap();
-    let target = external.path().join("file.txt");
+    use std::os::windows::process::CommandExt;
+    let root = tempfile::tempdir().unwrap();
+    let d = root.path().join("workspace");
+    let external = root.path().join("external");
+    fs::create_dir(&d).unwrap();
+    fs::create_dir(&external).unwrap();
+    let target = external.join("file.txt");
     fs::write(&target, "external").unwrap();
-    fs::hard_link(&target, d.path().join("alias.txt")).unwrap();
-    assert!(read(d.path(), "alias.txt", 256).is_err());
-    let junction = d.path().join("outputs");
-    let code = std::process::Command::new(super::host::win().join("System32/cmd.exe"))
-        .args(["/D", "/C", "mklink", "/J"])
-        .arg(&junction)
-        .arg(external.path())
+    fs::hard_link(&target, d.join("alias.txt")).unwrap();
+    assert!(read(&d, "alias.txt", 256).is_err());
+    let junction = d.join("outputs");
+    let code = std::process::Command::new(super::host::win().join("System32").join("cmd.exe"))
+        .current_dir(root.path())
+        .raw_arg(r"/D /C mklink /J workspace\outputs external")
         .status()
         .unwrap();
     assert!(code.success());
-    assert!(read(d.path(), "outputs/file.txt", 256).is_err());
-    assert!(write(d.path(), "new.txt", b"should fail", "hash").is_err());
-    assert!(!external.path().join("new.txt").exists());
+    assert_eq!(fs::read(junction.join("file.txt")).unwrap(), b"external");
+    assert!(read(&d, "outputs/file.txt", 256).is_err());
+    assert!(write(&d, "new.txt", b"should fail", "hash").is_err());
+    assert!(!external.join("new.txt").exists());
     fs::remove_dir(&junction).unwrap();
 }

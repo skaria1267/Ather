@@ -54,6 +54,9 @@ try {
             break;
           case "resolve":
             return "https://sample.example/v1/chat/completions";
+          case "probe":
+            window.probe = a.feature;
+            return true;
           case "models":
             return ["a", "b"];
           case "configure":
@@ -143,7 +146,25 @@ try {
   await btn("下一步").click();
   await btn("测试连接并刷新模型").click();
   await btn("下一步").click();
+  await page.locator(".wizard .advanced summary").click();
+  page.once("dialog", (d) => d.accept());
+  await btn("测试图片识别").click();
+  await page.getByText(/样例通过/).waitFor();
+  assert.equal(await page.evaluate(() => window.probe), "image");
+  await btn("收藏").first().click();
   await btn("保存并开始聊天").click();
+  assert.equal(
+    await page.evaluate(
+      () => JSON.parse(localStorage.ps)[0].extra.caps.a.image,
+    ),
+    "yes",
+  );
+  assert.equal(
+    await page.evaluate(
+      () => JSON.parse(localStorage.ps)[0].extra.favorites[0],
+    ),
+    "a",
+  );
   await page.locator("aside select").selectOption("1");
   await btn("傳送").waitFor();
   await page.locator("aside select").selectOption("2");

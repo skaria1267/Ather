@@ -103,6 +103,62 @@ export default function Wizard({
       wait(false);
     }
   }
+  const [report, reportTest] = useState("");
+  async function probe(feature: "image" | "tools") {
+    if (
+      !confirm(
+        t(
+          "将发送一次非流式测试请求，可能计费。仅发送内置样例，不带会话内容。",
+          "將傳送一次非串流測試請求，可能計費。僅傳送內建範例，不含對話內容。",
+          "Send one potentially billable test request using only sample data?",
+        ) +
+          "\n" +
+          url +
+          "\n" +
+          selected,
+      )
+    )
+      return;
+    wait(true);
+    fail("");
+    reportTest("");
+    try {
+      const ok = await invoke<boolean>("probe", {
+        p,
+        model: selected,
+        key: secret.current,
+        feature,
+      });
+      if (ok)
+        set({
+          ...p,
+          extra: {
+            ...extra,
+            caps: {
+              ...extra.caps,
+              [selected]: { ...extra.caps?.[selected], [feature]: "yes" },
+            },
+          },
+        });
+      reportTest(
+        selected +
+          " · " +
+          feature +
+          " · " +
+          (ok
+            ? t("样例通过", "範例通過", "Sample passed")
+            : t(
+                "未能验证，保留原设置",
+                "未能驗證，保留原設定",
+                "Unverified. Previous setting kept.",
+              )),
+      );
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      wait(false);
+    }
+  }
   async function save() {
     const data = {
       ...p,
@@ -441,6 +497,7 @@ export default function Wizard({
             )}
             <input
               autoFocus
+              disabled={busy}
               value={model}
               onChange={(e) => pick(e.target.value)}
             />
@@ -457,7 +514,7 @@ export default function Wizard({
                 <div className="row modelItem" key={m}>
                   <button
                     className="row option"
-                    disabled={!!extra.disabled?.includes(m)}
+                    disabled={busy || !!extra.disabled?.includes(m)}
                     onClick={() => pick(m)}
                   >
                     {m}
@@ -527,6 +584,15 @@ export default function Wizard({
                   </select>
                 </label>
               ))}
+              <div className="row">
+                <button disabled={busy} onClick={() => probe("image")}>
+                  {t("测试图片识别", "測試圖片辨識", "Test vision")}
+                </button>
+                <button disabled={busy} onClick={() => probe("tools")}>
+                  {t("测试工具调用", "測試工具呼叫", "Test tool calls")}
+                </button>
+              </div>
+              <small aria-live="polite">{report}</small>
             </details>
           )}
         </>

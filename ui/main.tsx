@@ -233,8 +233,8 @@ function App() {
     if (follow.current && list.current)
       list.current.scrollTop = list.current.scrollHeight;
   }, [run, c?.messages, c?.id]);
+  const lastEscape = useRef(0);
   useEffect(() => {
-    let last = 0;
     const key = (e: KeyboardEvent) => {
       if (e.isComposing) return;
       if (e.ctrlKey) {
@@ -256,9 +256,9 @@ function App() {
       if (e.key === "Escape") {
         if (layer) show("");
         else if (menu) options("");
-        else if (Date.now() - last < 600) stop();
+        else if (Date.now() - lastEscape.current < 600) stop();
         else {
-          last = Date.now();
+          lastEscape.current = Date.now();
           if (innerWidth < 960) {
             collapse(false);
             panel(false);
@@ -341,7 +341,10 @@ function App() {
         ? JSON.parse(d.prefs.namer)
         : [x.provider, x.model];
       const source = ps.find(
-        (a) => a.id === provider && a.models.includes(model),
+        (a) =>
+          a.id === provider &&
+          a.models.includes(model) &&
+          !a.extra?.disabled?.includes(model),
       );
       if (!source) return;
       if (
@@ -364,6 +367,7 @@ function App() {
       }>("title_request", {
         provider,
         model,
+        instruction: d.prefs.titlePrompt || null,
         text: Array.from(first.text).slice(0, 500).join(""),
       });
       const name = clean(
@@ -395,6 +399,7 @@ function App() {
       <input
         autoFocus
         className="rename"
+        maxLength={80}
         aria-label={t("会话名称", "對話名稱", "Chat title")}
         defaultValue={title(x)}
         onFocus={(e) => e.target.select()}
@@ -1001,6 +1006,22 @@ function App() {
                               ? m.usage.reasoning_tokens + " tokens"
                               : ""}
                           </summary>
+                          {m.thought && (
+                            <button
+                              onClick={() =>
+                                navigator.clipboard
+                                  .writeText(m.thought!)
+                                  .catch(fail)
+                              }
+                            >
+                              <Icon name="Copy" />
+                              {t(
+                                "复制思考内容",
+                                "複製思考內容",
+                                "Copy reasoning",
+                              )}
+                            </button>
+                          )}
                           <pre>
                             {m.thought}
                             {m.hidden
@@ -1156,7 +1177,10 @@ function App() {
                     "輸入訊息，Shift+Enter 換行",
                     "Message Aether, Shift+Enter for a new line",
                   )}
-                  onChange={(e) => patch(c.id, { draft: e.target.value })}
+                  onChange={(e) => {
+                    patch(c.id, { draft: e.target.value });
+                    if (c.folder && e.target.value.endsWith("@")) panel(true);
+                  }}
                   onPaste={(e) => {
                     if (e.clipboardData.files.length) {
                       e.preventDefault();
@@ -1273,7 +1297,15 @@ function App() {
               {c.folder && (
                 <button
                   disabled={!!run}
-                  onClick={() => patch(c.id, { folder: "", rules: "" })}
+                  onClick={() =>
+                    confirm(
+                      t(
+                        "只解除关联，磁盘文件会保留。继续？",
+                        "只解除關聯，磁碟檔案會保留。繼續？",
+                        "Unlink folder? Files will stay on disk.",
+                      ),
+                    ) && patch(c.id, { folder: "", rules: "" })
+                  }
                 >
                   {t("移除关联", "移除關聯", "Unlink folder")}
                 </button>

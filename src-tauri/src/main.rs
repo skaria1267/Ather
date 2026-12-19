@@ -217,7 +217,12 @@ async fn chat(
     channel: tauri::ipc::Channel<Value>,
 ) -> Result<Value> {
     let (p, _) = store.read(&provider)?;
-    if !p.models.contains(&model) || history.is_empty() {
+    if !p.models.contains(&model)
+        || p.extra["disabled"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|x| x.as_str() == Some(model.as_str())))
+        || history.is_empty()
+    {
         return Err("config".into());
     }
     let k = store.key(&p, String::new())?;
@@ -307,6 +312,7 @@ fn main() {
             forget,
             resolve,
             models,
+            probe,
             chat,
             stop,
             files::inspect,
@@ -355,22 +361,29 @@ async fn title_request(
     provider: String,
     model: String,
     text: String,
+    instruction: Option<String>,
 ) -> Result<Value> {
     let (mut p, _) = store.read(&provider)?;
-    if !p.models.contains(&model) || text.chars().count() > 500 {
+    if !p.models.contains(&model)
+        || p.extra["disabled"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|x| x.as_str() == Some(model.as_str())))
+        || text.chars().count() > 500
+    {
         return Err("config".into());
     }
     let key = store.key(&p, String::new())?;
     p.cache = "default".into();
     p.extra["body"] = json!("");
     let url = network::endpoints(&p)?.0;
-    let mut body=network::payload(&p,model,vec![Msg{role:"user".into(),text,image:String::new()}],"Summarize the subject in the same language in at most 16 characters. Output only the title.".into(),false)?;
+    let mut body=network::payload(&p,model,vec![Msg{role:"user".into(),text,image:String::new()}],instruction.filter(|x|!x.trim().is_empty() && x.len()<=4096).unwrap_or_else(||"Summarize the subject in the same language in at most 16 characters. Output only the title.".into()),false)?;
     body[if p.protocol == "responses" {
         "max_output_tokens"
     } else {
         "max_tokens"
     }] = json!(32);
-    let response = network::request(network::client(15)?.post(url).json(&body), &p, &key).await?;
+    p.extra["timeout"] = json!(15);
+    let response = network::request(config::http(&p, 15)?.post(url).json(&body), &p, &key).await?;
     let mut reply = network::Reply::default();
     reply.accept(&network::bounded_json(response).await?)?;
     let v = reply.snapshot();
@@ -408,4 +421,69 @@ fn request_preview(
     }
     config::redact(&mut v);
     Ok(v)
+}
+
+#[tauri::command]
+async fn probe(
+    store: State<'_, Store>,
+    mut p: Provider,
+    key: String,
+    model: String,
+    feature: String,
+) -> Result<bool> {
+    let target = validate(&p)?;
+    let k = store.key(&p, key)?;
+    let (text,image)=match feature.as_str(){
+        "image"=>("Name the two colors in the picture from left to right, in English, separated by a space. No other words.","data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAUElEQVR4nO3PsQkAAAzDsPz/dHpFliLwbFCaTBvvu94DAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPAAcuOzw4j9XSHcAAAAASUVORK5CYII="),
+        "tools"=>("Call aether_probe with no arguments. Do not output prose.",""),
+        _=>return Err("config".into())
+    };
+    p.cache = "default".into();
+    p.extra["body"] = json!("");
+    p.extra["timeout"] = json!(35);
+    let mut body = network::payload(
+        &p,
+        model,
+        vec![Msg {
+            role: "user".into(),
+            text: text.into(),
+            image: image.into(),
+        }],
+        String::new(),
+        false,
+    )?;
+    body[if p.protocol == "responses" {
+        "max_output_tokens"
+    } else {
+        "max_tokens"
+    }] = json!(64);
+    if feature == "tools" {
+        let schema =
+            json!({"type":"object","properties":{},"additionalProperties":false,"required":[]});
+        let tool = json!({"name":"aether_probe","description":"Return test status. Has no side effects.","parameters":schema});
+        body["tools"] = match p.protocol.as_str() {
+            "claude" => {
+                json!([{"name":"aether_probe","description":"Return test status","input_schema":schema}])
+            }
+            "responses" => {
+                json!([{"type":"function","name":"aether_probe","description":"Return test status","parameters":schema}])
+            }
+            _ => json!([{"type":"function","function":tool}]),
+        };
+    }
+    let response = network::request(config::http(&p, 35)?.post(target).json(&body), &p, &k).await?;
+    let data = network::bounded_json(response).await?;
+    if feature == "tools" {
+        return Ok(agent::calls(&data, &p.protocol)?
+            .iter()
+            .any(|(_, name, args)| name == "aether_probe" && args == &json!({})));
+    }
+    let mut reply = network::Reply::default();
+    reply.accept(&data)?;
+    let result = reply.snapshot();
+    Ok(network::s(&result["text"])
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|x| !x.is_empty())
+        .eq(["red", "blue"]))
 }

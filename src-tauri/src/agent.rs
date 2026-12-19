@@ -489,7 +489,7 @@ pub(crate) fn definitions(o: &Options, p: &str) -> Vec<Value> {
     }
     tools
 }
-fn calls(v: &Value, proto: &str) -> Result<Vec<(String, String, Value)>> {
+pub(crate) fn calls(v: &Value, proto: &str) -> Result<Vec<(String, String, Value)>> {
     let mut result = vec![];
     let rows = match proto {
         "claude" => &v["content"],
