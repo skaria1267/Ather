@@ -1,25 +1,36 @@
-# Aether 0.1 开发记录
+# Aether 0.2.0 实测记录
 
-## M0 和 M1
-- 已实现 M0 工程、SQLite 初始化、Windows DPAPI、三语首屏与侧栏、主题、GitHub Actions 编译和 NSIS 打包。干净 Windows 11 桌面、高分屏和安装卸载待实机验证。
-- 已实现 M1 地址预览、密钥、模型列表和手填、流式聊天、取消、诊断及非流式重试、切换模型、命名、历史搜索和回收站。支持中间回复重新生成、任意消息分支、编辑后分支、从提问直接生成。真实付费接口待验证。
-- 文件分工：ui 为聊天、设置及向导，src-tauri/src 为网络、数据和凭据，scripts 和 tests 为构建和检查，.github/workflows/windows.yml 为 Windows 云构建。依赖由两份锁文件固定。
-- 已通过 npm test 和 node tests/branches.mjs（Chromium 模拟 IPC，不接真实模型）。Windows 构建 50527588565 已通过首批 Rust 测试和打包启动检查。[构建 50528063992](https://github.com/skaria1267/Ather/actions/runs/50528063992) 对应 6761659，Windows 上的分支交互回归和 7 项 Rust 测试通过，包括三种图片请求及缓存字段、回环 HTTP 流式中文、断流、空回复和 401、429。中文路径运行 8 秒后进程存活并获得窗口句柄。
-- 产物 Aether-Windows-x64 包含 Aether.exe、Aether-Setup.exe、SHA256.txt。
+[下载 GitHub 预发布版](https://github.com/skaria1267/Ather/releases/tag/v0.2.0) · [云端测试与发布记录](https://github.com/skaria1267/Ather/actions/runs/50531009372)
 
-## 本轮复现
+构建提交 4f271ad。Windows 前端检查和模拟交互测试通过，Rust 测试报告为 14 通过、0 失败，包括回环 HTTP 模型请求、授权拒绝不写文件、授权通过后计算并回传合计 300。PowerShell 用例有管理员环境跳过分支，详见下表。主窗口句柄非零。发布后 GitHub Actions 重新下载了两个 EXE 和两个 ZIP，四项 SHA-256 校验均通过。
 
-构建与检查命令见 [README](README.md#开发验证)。已下载 GitHub 产物并核对压缩包及两个可执行文件的 SHA-256。未运行安装器。
+## 本轮交付
 
-| 文件 | SHA-256 |
+- GitHub Actions 负责 Windows x64 编译、启动检查、NSIS 安装包、免安装压缩包、样例和可选浏览器组件。发布作业与普通构建分离，仅发布时允许写入 Release。
+- 后端文件在 src-tauri/src。agent.rs 管理原生函数调用、决策和事件，files.rs 管理路径和文件卡，docs.rs 生成文档，web.rs 读取公网网页和 SearXNG，host.rs 管理 Windows Job Object、PowerShell 和可选桥接。Office 脚本在 src-tauri/office.ps1，浏览器脚本在 scripts/reader.cjs。
+- 前端由 ui/main.tsx、ui/lib.ts、ui/work.tsx 和 ui/style.css 接入工作区、审批、文件卡、用量、提示词模块、命名与各项开关。语言默认简体中文，侧栏可切换繁体中文、英文。
+- 数据库初始化从版本 1 增加 audit 事件表和会话索引。旧会话状态及经过 DPAPI 保护的密钥延用。分支通过历史切片保留独立副本，SQLite 整体状态写入上限为 64 MiB。
+- 脚本和依赖见 scripts、package-lock.json、src-tauri/Cargo.lock 与 .github/workflows/windows.yml。Excel 读取器和 ZIP 依赖的版本冲突已通过锁定 zip 2.4.2 修复。
+
+## 验证方法
+
+| 类型 | 操作和适用范围 |
 | --- | --- |
-| Aether-Windows-x64.zip | 6461398044f065bff92c3f9830340d4bdfdb0af5bb9e511f5e24da2c34ae68ed |
-| Aether.exe | bfb098a04fd77036ca0bce52cd889896f9f831382b3a05c72a21cf9452ddd9b0 |
-| Aether-Setup.exe | 0400bced859529304eb7f42ce444a0211706d39fd6b6882f6a6ddc56e8acebfd |
+| 前端静态 | npm ci、npm test 检查界面禁用字符、TypeScript 类型和前端构建 |
+| 浏览器模拟 | node tests/branches.mjs 用 Chromium 模拟 IPC，覆盖三语、连接向导、分支、重生成、停止、持久化、窄窗、工作区审批拒绝和同意、提示词替换、关闭联网、文件卡预览和重载 |
+| Windows 后端 | cargo test --locked --release --manifest-path src-tauri/Cargo.toml。固定响应和回环 HTTP 服务，无外部 API 账单。管理员环境中 PowerShell 冒烟用例提前返回，不能视为标准用户执行测试 |
+| Windows 打包 | npm run tauri -- build --bundles nsis。在含中文及空格的路径启动程序 8 秒，验证进程和窗口句柄。尚未逐项人工操作 WebView2 窗口 |
+| 本轮补充 | 独立 Chromium 模拟测试通过。对含文件内容草稿取消发送时保留草稿且零请求，确认发送后只有聊天请求，没有命名请求 |
 
-## 后续验收
-- M2 已接入三种协议、图片、基本缓存控制、思考块、原始用量和全局提示词。接下来补齐 T02 异常和工具回放、T03 模块预设及缓存统计、独立命名模型、脱敏导出。
-- M3 目前仅支持选择和解除文件夹关联。待实现授权、拖放、文件工具、操作恢复、文件卡及 T01 销售汇总。
-- M4 待实现 T04 PowerShell 和 T07 网络搜索，先验证拒绝、停止和权限边界。
-- M5 待实现 T05 Office 和浏览器可选适配器。
-- M6 待完成 T06 干净系统安装、升级和卸载。签名与公开发布需另行授权。
+## 里程碑与未完成项
+
+- M0 / M1 已有可启动安装版和单文件应用。未在干净标准用户系统完成全套缩放、安装、卸载或真实服务验证。
+- M2 已接入三种协议、模型切换、图片、思考摘要、提示词模块、基础缓存及用量。工具模式按轮非流式。仍需流式工具参数交错测试、精细缓存断点、成本配置、按模型上下文压缩、诊断导出及更多兼容服务验证。
+- M3 已提供本地文件夹、任务审批、只读和自动新建模式、输出副本、哈希、文件卡和历史。T01 固定数据使用独立读取器校验，仍需实机拖放和第三方模型端到端验收。未开放直接覆盖源文件、撤销与跨重启自动恢复。后续补充目录联接竞态、文件替换和恢复压力测试。
+- M4 已有 PowerShell、命令授权与结果回传分离、公开网页读取、SearXNG 和部分原生搜索。命令并非沙箱。T04 和 T07 仍需标准用户实机测试、断线恢复、域名及费用约束验证。
+- M5 Office 桥接限本轮新生成文件的副本，可尝试 PDF 导出、工作表重算与 PPT 逐页预览。独立浏览器限同源读取、截图和短暂停留。T05 尚未在装有 Office 的电脑验证，未实现完整模板、修订、任意表单操作、下载和接管管理。
+- M6 本轮为未签名预发布，T06 需在干净 Windows 11 x64 做升级、卸载、无开发工具启动与高分屏验证。签名未执行。
+
+## 下一轮
+
+按 TESTING.md 先运行销售汇总，核对 T01 全链路。最先处理真实接口和 Windows 使用中发现的阻断项。
