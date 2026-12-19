@@ -45,7 +45,7 @@ pub fn endpoints(p: &Provider) -> Result<(String, String)> {
         format!("{base}/models"),
     ))
 }
-fn client(timeout: u64) -> Result<Client> {
+pub(crate) fn client(timeout: u64) -> Result<Client> {
     Client::builder()
         .timeout(Duration::from_secs(timeout))
         .connect_timeout(Duration::from_secs(15))
@@ -53,7 +53,7 @@ fn client(timeout: u64) -> Result<Client> {
         .build()
         .map_err(|_| "network".into())
 }
-async fn request(r: RequestBuilder, p: &Provider, k: &str) -> Result<Response> {
+pub(crate) async fn request(r: RequestBuilder, p: &Provider, k: &str) -> Result<Response> {
     let mut r = match p.auth.as_str() {
         "none" => r,
         "x-api-key" => r.header("x-api-key", k),
@@ -73,7 +73,7 @@ async fn request(r: RequestBuilder, p: &Provider, k: &str) -> Result<Response> {
     }
     Ok(response)
 }
-async fn bounded_json(mut r: Response) -> Result<Value> {
+pub(crate) async fn bounded_json(mut r: Response) -> Result<Value> {
     let mut buf = Vec::new();
     while let Some(chunk) = r.chunk().await.map_err(|_| "interrupted")? {
         if buf.len() + chunk.len() > 16 * 1024 * 1024 {
@@ -127,7 +127,7 @@ pub async fn models(p: Provider, k: String) -> Result<Vec<String>> {
     }
     Ok(models)
 }
-fn payload(
+pub(crate) fn payload(
     p: &Provider,
     model: String,
     history: Vec<Msg>,
@@ -196,7 +196,7 @@ fn payload(
     Ok(b)
 }
 #[derive(Default)]
-struct Reply {
+pub(crate) struct Reply {
     text: String,
     thought: String,
     usage: Value,
@@ -204,11 +204,11 @@ struct Reply {
     count: usize,
     hidden: bool,
 }
-fn s(v: &Value) -> &str {
+pub(crate) fn s(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 impl Reply {
-    fn accept(&mut self, v: &Value) -> Result<()> {
+    pub(crate) fn accept(&mut self, v: &Value) -> Result<()> {
         self.count += 1;
         let kind = s(&v["type"]);
         if kind == "error" || !v["error"].is_null() || kind == "response.failed" {
@@ -317,7 +317,7 @@ impl Reply {
             self.thought = summary
         }
     }
-    fn snapshot(&self) -> Value {
+    pub(crate) fn snapshot(&self) -> Value {
         json!({"text":self.text,"thought":self.thought,"hidden":self.hidden,"usage":self.usage,"events":self.count})
     }
 }

@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod agent;
 mod docs;
 mod files;
 mod host;
 mod network;
 mod secret;
+mod web;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -13,6 +15,7 @@ use tokio::sync::oneshot;
 type Result<T> = std::result::Result<T, String>;
 struct Store {
     db: Mutex<Connection>,
+    pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     runs: Mutex<HashMap<String, oneshot::Sender<()>>>,
 }
 
@@ -42,7 +45,9 @@ fn init(db: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY,config TEXT NOT NULL,secret BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY,data TEXT NOT NULL);
  INSERT OR IGNORE INTO state VALUES(1,'{}');
- PRAGMA user_version=1;").map_err(|_|"storage".to_string())
+ CREATE TABLE IF NOT EXISTS audit(thread TEXT NOT NULL,data TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS thread_index ON audit(thread);
+ PRAGMA user_version=2;").map_err(|_|"storage".to_string())
 }
 impl Store {
     fn db(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
@@ -172,6 +177,7 @@ async fn chat(
     history: Vec<Msg>,
     prompt: String,
     plain: bool,
+    options: Option<agent::Options>,
     channel: tauri::ipc::Channel<Value>,
 ) -> Result<Value> {
     let (p, _) = store.read(&provider)?;
@@ -185,10 +191,36 @@ async fn chat(
         .lock()
         .map_err(|_| "storage")?
         .insert(id.clone(), tx);
-    let result = tokio::select! {
-    _=rx=>Err("stopped".into()),
-    r=network::send(p,k,model,history,prompt,plain,channel)=>r
+    let o = options.unwrap_or_default();
+    let thread = o.thread.clone();
+    let active = o.active();
+    let work = async {
+        if active {
+            agent::execute(&store, &id, p, k, model, history, prompt, channel, o).await
+        } else {
+            network::send(p, k, model, history, prompt, plain, channel).await
+        }
     };
+    let result = tokio::select! { biased;
+    _=rx=>Err("stopped".into()),
+    r=work=>r
+    };
+    store
+        .pending
+        .lock()
+        .map_err(|_| "storage")?
+        .retain(|k, _| !k.starts_with(&format!("{id}:")));
+    if active {
+        let entry =
+            json!({"run":id,"time":agent::time(),"kind":"end","error":result.as_ref().err()});
+        store
+            .db()?
+            .execute(
+                "INSERT INTO audit(thread,data) VALUES(?,?)",
+                params![thread, entry.to_string()],
+            )
+            .map_err(|_| "storage")?;
+    }
     store.runs.lock().map_err(|_| "storage")?.remove(&id);
     result
 }
@@ -202,6 +234,7 @@ fn main() {
             init(&db).map_err(std::io::Error::other)?;
             app.manage(Store {
                 db: Mutex::new(db),
+                pending: Mutex::default(),
                 runs: Mutex::default(),
             });
             Ok(())
@@ -216,6 +249,9 @@ fn main() {
             chat,
             stop,
             files::inspect,
+            agent::decide,
+            agent::journal,
+            host::scan_apps,
             files::artifact
         ])
         .run(tauri::generate_context!())
