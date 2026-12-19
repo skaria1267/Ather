@@ -28,6 +28,8 @@ jobs:
           cache-on-failure: true
       - run: npm ci
       - run: npm test
+      - name: Chat flow with simulated Tauri IPC
+        run: node tests/branches.mjs
       - run: cargo test --release --manifest-path src-tauri/Cargo.toml
       - run: npm run tauri -- build --bundles nsis
       - name: Check Windows startup and package

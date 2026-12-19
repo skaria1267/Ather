@@ -441,4 +441,113 @@ mod tests {
             .unwrap();
         assert_eq!(b.text, "B");
     }
+    #[test]
+    fn image_and_cache_formats() {
+        for protocol in ["chat", "responses", "claude"] {
+            let mut p = provider("https://example.org");
+            p.protocol = protocol.into();
+            p.cache = (if protocol == "claude" { "5m" } else { "opt" }).into();
+            let make = |p: &Provider| {
+                payload(
+                    p,
+                    "example".into(),
+                    vec![Msg {
+                        role: "user".into(),
+                        text: "test".into(),
+                        image: "data:image/png;base64,AA==".into(),
+                    }],
+                    "system-text".into(),
+                    true,
+                )
+                .unwrap()
+            };
+            let b = make(&p);
+            match protocol {
+                "chat" => assert_eq!(
+                    b["messages"][1]["content"][0]["image_url"]["url"],
+                    "data:image/png;base64,AA=="
+                ),
+                "responses" => assert_eq!(
+                    b["input"][0]["content"][0]["image_url"],
+                    "data:image/png;base64,AA=="
+                ),
+                _ => {
+                    assert_eq!(b["messages"][0]["content"][0]["source"]["data"], "AA==");
+                    assert_eq!(b["cache_control"]["ttl"], "5m")
+                }
+            }
+            if protocol != "claude" {
+                assert!(b["prompt_cache_key"].is_string());
+            }
+            p.cache = "default".into();
+            let off = make(&p);
+            assert!(off.get("cache_control").is_none() && off.get("prompt_cache_key").is_none());
+        }
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_stream_and_failures() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+        };
+        let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\r\n\r\n";
+        for (status, body, want) in [
+            (200, format!("{chunk}data: [DONE]\r\n\r\n"), "你好"),
+            (200, chunk.to_string(), "interrupted"),
+            (200, "data: [DONE]\n\n".into(), "empty"),
+            (401, "".into(), "HTTP 401"),
+            (429, "".into(), "HTTP 429"),
+        ] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let p = provider(&format!("http://{}", server.local_addr().unwrap()));
+            let join = std::thread::spawn(move || {
+                let (mut socket, _) = server.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut stream = BufReader::new(&socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert!(stream.read_line(&mut headers).unwrap() > 0);
+                }
+                assert!(headers.starts_with("POST /v1/chat/completions "));
+                let low = headers.to_ascii_lowercase();
+                assert!(low.contains("authorization: bearer fixture\r\n"));
+                let len: usize = low
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut bytes = vec![0; len];
+                stream.read_exact(&mut bytes).unwrap();
+                let req: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(req["messages"][0]["content"], "问题");
+                write!(socket,"HTTP/1.1 {status} Test\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+                for part in body.as_bytes().chunks(5) {
+                    socket.write_all(part).unwrap();
+                }
+            });
+            let result = send(
+                p,
+                "fixture".into(),
+                "model".into(),
+                vec![Msg {
+                    role: "user".into(),
+                    text: "问题".into(),
+                    image: String::new(),
+                }],
+                String::new(),
+                false,
+                tauri::ipc::Channel::new(|_| Ok(())),
+            )
+            .await;
+            if want == "你好" {
+                assert_eq!(result.unwrap()["text"], want)
+            } else {
+                assert_eq!(result.unwrap_err(), want)
+            }
+            join.join().unwrap();
+        }
+    }
 }

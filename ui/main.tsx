@@ -284,6 +284,7 @@ function App() {
     history: Message[],
     plain = false,
     asBranch = false,
+    keepDraft = false,
   ) {
     if (sending.current || !p) return;
     sending.current = true;
@@ -292,8 +293,8 @@ function App() {
     const first = history[0];
     const x = {
       ...thread,
-      draft: "",
-      image: "",
+      draft: keepDraft ? base.draft : "",
+      image: keepDraft ? base.image : "",
       messages: history,
       updated: Date.now(),
     };
@@ -805,6 +806,17 @@ function App() {
                                 toast(t("已复制", "已複製", "Copied")),
                               )
                               .catch(fail),
+                          )}
+                          {user && i === c.messages.length - 1 && (
+                            <button
+                              disabled={!!run || !p}
+                              onClick={() =>
+                                send(c, c.messages, false, false, true)
+                              }
+                            >
+                              <Icon name="RefreshCw" size={14} />
+                              {t("生成回复", "產生回覆", "Generate reply")}
+                            </button>
                           )}
                           {user
                             ? icon(

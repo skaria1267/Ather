@@ -53,9 +53,9 @@ export default function Wizard({
         p.base !== current.base &&
         !confirm(
           t(
-            "密钥将发送到以下地址，确认继续？",
-            "金鑰將傳送至以下位址，確認繼續？",
-            "Send credentials to this new address?",
+            "密钥将发送到以下地址。已有会话后续也会将历史和图片发到这里，确认继续？",
+            "金鑰將傳送至以下位址。現有對話之後也會將記錄和圖片傳送至此，確認繼續？",
+            "Send credentials here? Future requests from existing chats will send their history and images here too.",
           ) +
             "\n" +
             url,
