@@ -165,7 +165,11 @@ pub fn read(dir: &Path, name: &str, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 pub fn text(dir: &Path, name: &str) -> Result<String> {
-    let data = read(dir, name, 1024 * 1024)?;
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    if matches!(ext.as_str(), "docx" | "pptx") {
+        return super::preview::office_text(&read(dir, name, 4 * 1024 * 1024)?, &ext);
+    }
+    let data = read(dir, name, 4 * 1024 * 1024)?;
     if name.to_ascii_lowercase().ends_with(".xlsx") {
         return super::docs::preview(&data);
     }
@@ -231,6 +235,7 @@ pub fn inspect(folder: String, path: String, mode: String) -> Result<Value> {
     let dir = root(&folder)?;
     match mode.as_str() {
         "list" => list(&dir, &path),
+        "render" => super::preview::render(&dir, &path),
         "preview" => Ok(json!(text(&dir, &path)?)),
         "rules" => {
             let data = read(&dir, "AGENTS.md", 32768)?;
@@ -362,7 +367,19 @@ pub fn dropped(path: String) -> Result<Value> {
     }
     if !matches!(
         ext.as_str(),
-        "txt" | "md" | "json" | "csv" | "xlsx" | "xml" | "log" | "ts" | "py" | "rs"
+        "txt"
+            | "md"
+            | "json"
+            | "csv"
+            | "xlsx"
+            | "docx"
+            | "pptx"
+            | "html"
+            | "xml"
+            | "log"
+            | "ts"
+            | "py"
+            | "rs"
     ) {
         return Err("format".into());
     }

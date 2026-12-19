@@ -216,12 +216,21 @@ pub async fn browse(
     }
     Ok(result)
 }
-pub async fn office(dir: &Path, file: &str, digest: &str, spec: &Value) -> Result<Value> {
+pub async fn office(
+    dir: &Path,
+    file: &str,
+    digest: &str,
+    spec: &Value,
+    template: bool,
+) -> Result<Value> {
     let data = files::read(dir, file, 32 * 1024 * 1024)?;
-    if !file.starts_with("outputs/") || files::hash(&data) != digest {
+    if (!template && !file.starts_with("outputs/")) || files::hash(&data) != digest {
         return Err("conflict".into());
     }
     let ext = file.rsplit('.').next().ok_or("blocked")?;
+    if template {
+        super::preview::template(&data, ext)?;
+    }
     if !matches!(ext, "docx" | "xlsx" | "pptx") {
         return Err("blocked".into());
     }

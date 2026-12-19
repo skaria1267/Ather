@@ -323,7 +323,8 @@ export function diagnostics(m: Message) {
 export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
   const actual = messages.filter((m) => !m.error && (m.text || m.image));
   const tokens = (m: Message) =>
-    Math.ceil(m.text.length / 2) + (m.image ? 1800 : 8);
+    Math.ceil(m.text.length / 2) +
+    (m.image ? 1800 * (1 + (m.moreImages?.length || 0)) : 8);
   const budget = Number(p?.extra?.context || 0);
   let total = actual.reduce((s, m) => s + tokens(m), 0),
     cut = 0,
@@ -332,7 +333,8 @@ export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
     while (total > budget * 0.83 && cut < actual.length - 3) {
       const a = actual[cut],
         b = actual[cut + 1];
-      if (a.role !== "user" || b.role !== "assistant") break;
+      if (a.role !== "user" || b.role !== "assistant" || a.pinned || b.pinned)
+        break;
       total -= tokens(a) + tokens(b);
       outline +=
         [a, b]
@@ -346,7 +348,12 @@ export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
   }
   const kept = actual
     .slice(cut)
-    .map((m) => ({ role: m.role, text: m.text, image: m.image || "" }));
+    .map((m) => ({
+      role: m.role,
+      text: m.text,
+      image: m.image || "",
+      more_images: m.moreImages || [],
+    }));
   if (cut && kept.length) {
     outline = outline.slice(-Math.min(3500, Math.ceil(budget * 0.2)));
     kept[0].text =

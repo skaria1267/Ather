@@ -25,6 +25,9 @@ export type Provider = {
   cache: string;
 };
 export type Message = {
+  pinned?: boolean;
+  preset?: string;
+  switchNote?: string;
   protocol?: string;
   requestId?: string;
   status?: number;
@@ -42,6 +45,7 @@ export type Message = {
   role: string;
   text: string;
   image?: string;
+  moreImages?: string[];
   thought?: string;
   hidden?: boolean;
   model?: string;
@@ -53,6 +57,10 @@ export type Message = {
   ms?: number;
 };
 export type Thread = {
+  owned?: boolean;
+  preset?: string;
+  switchNote?: string;
+  panelOpen?: boolean;
   exclusions?: string;
   draftFile?: boolean;
   namingUsage?: Record<string, number>;
@@ -66,6 +74,7 @@ export type Thread = {
   model: string;
   draft: string;
   image?: string;
+  moreImages?: string[];
   messages: Message[];
   folder?: string;
   trash?: boolean;
@@ -74,7 +83,34 @@ export type Thread = {
   updated: number;
   group: string;
 };
+export type Project = {
+  label?: string;
+  closed?: boolean;
+  model?: string;
+  provider?: string;
+  mode?: string;
+  preset?: string;
+  exclusions?: string;
+};
+export type Preset = {
+  id: string;
+  name: string;
+  prompt: string;
+  blocks: import("./work").Block[];
+  workspace?: string;
+  custom?: string;
+  updated: number;
+};
 export type Data = {
+  projects?: Record<string, Project>;
+  presets?: Preset[];
+  appearance?: {
+    size?: number;
+    compact?: boolean;
+    thinking?: string;
+    left?: number;
+    right?: number;
+  };
   prefs?: import("./work").Prefs;
   lang: number;
   theme: number;
@@ -251,6 +287,7 @@ export function branch(c: Thread, count: number): Thread {
     archive: false,
     draft: "",
     image: "",
+    moreImages: [],
     messages: c.messages.slice(0, count),
     updated: Date.now(),
   };

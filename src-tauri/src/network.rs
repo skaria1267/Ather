@@ -157,25 +157,33 @@ pub(crate) fn payload(
             return Err("format".into());
         }
         let mut content = json!(m.text);
-        if !m.image.is_empty() {
-            let (kind, data) = m.image.split_once(',').ok_or("image")?;
-            if m.role != "user"
-                || !matches!(
-                    kind,
-                    "data:image/jpeg;base64" | "data:image/png;base64" | "data:image/webp;base64"
-                )
-                || data.len() > 8 * 1024 * 1024
-            {
+        if !m.image.is_empty() || !m.more_images.is_empty() {
+            if m.image.is_empty() || m.more_images.len() > 5 {
                 return Err("image".into());
             }
-            let image = match p.protocol.as_str() {
-                "claude" => {
-                    json!({"type":"image","source":{"type":"base64","media_type":kind.trim_start_matches("data:").trim_end_matches(";base64"),"data":data}})
+            let mut parts = vec![];
+            for url in std::iter::once(&m.image).chain(m.more_images.iter()) {
+                let (kind, data) = url.split_once(',').ok_or("image")?;
+                if m.role != "user"
+                    || !matches!(
+                        kind,
+                        "data:image/jpeg;base64"
+                            | "data:image/png;base64"
+                            | "data:image/webp;base64"
+                    )
+                    || data.len() > 8 * 1024 * 1024
+                {
+                    return Err("image".into());
                 }
-                "responses" => json!({"type":"input_image","image_url":m.image}),
-                _ => json!({"type":"image_url","image_url":{"url":m.image}}),
-            };
-            let mut parts = vec![image];
+                let image = match p.protocol.as_str() {
+                    "claude" => {
+                        json!({"type":"image","source":{"type":"base64","media_type":kind.trim_start_matches("data:").trim_end_matches(";base64"),"data":data}})
+                    }
+                    "responses" => json!({"type":"input_image","image_url":url}),
+                    _ => json!({"type":"image_url","image_url":{"url":url}}),
+                };
+                parts.push(image);
+            }
             if !m.text.is_empty() {
                 let t = if p.protocol == "responses" {
                     "input_text"
@@ -419,6 +427,7 @@ mod tests {
                         role: "user".into(),
                         text: "test".into(),
                         image: "data:image/png;base64,AA==".into(),
+                        more_images: vec![],
                     }],
                     "system-text".into(),
                     true,
@@ -500,6 +509,7 @@ mod tests {
                     role: "user".into(),
                     text: "问题".into(),
                     image: String::new(),
+                    more_images: vec![],
                 }],
                 String::new(),
                 false,

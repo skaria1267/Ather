@@ -6,6 +6,7 @@ mod docs;
 mod files;
 mod host;
 mod network;
+mod preview;
 mod secret;
 mod web;
 mod wire;
@@ -43,6 +44,8 @@ struct Msg {
     text: String,
     #[serde(default)]
     image: String,
+    #[serde(default)]
+    more_images: Vec<String>,
 }
 
 fn init(db: &Connection) -> Result<()> {
@@ -316,8 +319,12 @@ fn main() {
             chat,
             stop,
             files::inspect,
+            preview::private_folder,
+            preview::folder_summary,
             files::dropped,
             changes::change,
+            changes::show_folder,
+            changes::revoke_folder,
             changes::permissions,
             changes::recover,
             changes::export_json,
@@ -376,7 +383,7 @@ async fn title_request(
     p.cache = "default".into();
     p.extra["body"] = json!("");
     let url = network::endpoints(&p)?.0;
-    let mut body=network::payload(&p,model,vec![Msg{role:"user".into(),text,image:String::new()}],instruction.filter(|x|!x.trim().is_empty() && x.len()<=4096).unwrap_or_else(||"Summarize the subject in the same language in at most 16 characters. Output only the title.".into()),false)?;
+    let mut body=network::payload(&p,model,vec![Msg{role:"user".into(),text,image:String::new(),more_images:vec![]}],instruction.filter(|x|!x.trim().is_empty() && x.len()<=4096).unwrap_or_else(||"Summarize the subject in the same language in at most 16 characters. Output only the title.".into()),false)?;
     body[if p.protocol == "responses" {
         "max_output_tokens"
     } else {
@@ -448,6 +455,7 @@ async fn probe(
             role: "user".into(),
             text: text.into(),
             image: image.into(),
+            more_images: vec![],
         }],
         String::new(),
         false,

@@ -30,6 +30,11 @@ fn cells(data: &[u8]) -> Result<Vec<Vec<String>>> {
         .map(|r| r.iter().take(80).map(|v| v.to_string()).collect())
         .collect())
 }
+pub fn grid(data: &[u8]) -> Result<Vec<Vec<String>>> {
+    let mut rows = cells(data)?;
+    rows.truncate(200);
+    Ok(rows)
+}
 pub fn preview(data: &[u8]) -> Result<String> {
     Ok(cells(data)?
         .iter()
@@ -279,7 +284,7 @@ pub fn document(dir: &Path, name: &str, text: &str) -> Result<Value> {
         "docx" => word(text)?,
         "pptx" => slides(text)?,
         "xlsx" => workbook(&serde_json::from_str::<Vec<Vec<Value>>>(text).map_err(bad)?)?,
-        "md" | "txt" | "csv" => text.as_bytes().to_vec(),
+        "md" | "txt" | "csv" | "html" => text.as_bytes().to_vec(),
         "json" => {
             serde_json::from_str::<Value>(text).map_err(bad)?;
             text.as_bytes().to_vec()

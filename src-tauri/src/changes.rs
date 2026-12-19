@@ -302,3 +302,22 @@ fn v2_migrate() {
         3
     )
 }
+
+#[tauri::command]
+pub fn revoke_folder(store: tauri::State<Store>, folder: String) -> Result<()> {
+    store
+        .db()?
+        .execute("DELETE FROM grants WHERE folder=?", [folder])
+        .map_err(|_| "storage")?;
+    Ok(())
+}
+#[tauri::command]
+pub fn show_folder(folder: String) -> Result<()> {
+    let dir = files::root(&folder)?;
+    let _locks = files::pin(&dir)?;
+    std::process::Command::new(super::host::win().join("explorer.exe"))
+        .arg(dir)
+        .spawn()
+        .map_err(|_| "missing")?;
+    Ok(())
+}

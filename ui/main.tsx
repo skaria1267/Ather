@@ -1,3 +1,12 @@
+import { CodeCopy, DirectorySummary } from "./preview";
+import {
+  WorkspaceList,
+  Transfer,
+  Target,
+  Presets,
+  matches,
+  Resize,
+} from "./organize";
 import { bill, trimHistory, diagnostics, Export, Recovery } from "./controls";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
@@ -67,6 +76,7 @@ const md = (s: string) =>
 type Layer =
   | "welcome"
   | "settings"
+  | "transfer"
   | "model"
   | "wizard"
   | "history"
@@ -90,6 +100,10 @@ function App() {
     [dir, directory] = useState("");
   const [dropping, drop] = useState(false),
     [queue, queueFolders] = useState<string[]>([]);
+  const [target, to] = useState<Target>(),
+    [retryIndex, retry] = useState<number>(),
+    [jump, goTo] = useState(-1),
+    [below, moreBelow] = useState(false);
   const latest = useRef({} as { current?: Thread; lang: number });
   const input = useRef<HTMLTextAreaElement>(null),
     picture = useRef<HTMLInputElement>(null),
@@ -139,7 +153,9 @@ function App() {
     show("");
     options("");
     if (innerWidth < 960) collapse(false);
-    panel(false);
+    const opened = d.threads.find((x) => x.id === id);
+    panel(innerWidth >= 960 && !!(opened?.panelOpen ?? opened?.folder));
+    moreBelow(false);
     follow.current = true;
     setTimeout(() => input.current?.focus(), 50);
   }
@@ -151,7 +167,17 @@ function App() {
     folder?: string,
     provider = ps.find((a) => a.id === d.defaultId) || ps[0],
   ) {
-    add(create(provider, folder));
+    const saved = folder ? d.projects?.[folder] : undefined;
+    const x = create(provider, folder);
+    if (saved)
+      Object.assign(x, {
+        model: saved.model || x.model,
+        provider: saved.provider || x.provider,
+        mode: saved.mode,
+        exclusions: saved.exclusions,
+        preset: saved.preset,
+      });
+    add(x);
     if (folder) panel(window.innerWidth >= 960);
   }
   function settingsPage() {
@@ -169,37 +195,126 @@ function App() {
   function setLanguage(v: number) {
     update({ lang: v });
   }
+  function picker(index?: number) {
+    if (run) return;
+    retry(index);
+    find("");
+    show("model");
+  }
   function switchTo(a: Provider, m: string) {
     if (!c || run) return;
+    const choice = { provider: a, model: m, index: retryIndex };
+    const caps = a.extra?.caps?.[m];
     if (
-      a.id !== c.provider &&
-      c.messages.length &&
+      (a.id !== c.provider &&
+        !!(c.messages.length || c.folder || c.image || c.draftFile)) ||
+      (caps?.image === "no" && c.messages.some((msg) => msg.image)) ||
+      (caps?.tools === "no" && c.folder) ||
+      trimHistory(c, c.messages, a).cut
+    ) {
+      to(choice);
+      show("transfer");
+      return;
+    }
+    applySwitch(choice);
+  }
+  function applySwitch(choice: Target, summary?: string) {
+    if (!c || run) return;
+    const { provider: a, model, index } = choice;
+    const change = {
+      provider: a.id,
+      model,
+      switchNote:
+        (p?.name || "") + " / " + c.model + " → " + a.name + " / " + model,
+      ...(c.provider !== a.id ? { rules: "", search: "" } : {}),
+    };
+    show("");
+    retry(undefined);
+    to(undefined);
+    if (summary !== undefined) {
+      const x = branch(c, 0);
+      add({
+        ...x,
+        ...change,
+        folder: undefined,
+        draft: summary,
+        rules: "",
+        search: "",
+        preset: "",
+        title: "",
+        source: "default",
+      });
+      return;
+    }
+    if (index != null) {
+      void send(
+        { ...c, ...change },
+        c.messages.slice(0, index),
+        false,
+        true,
+        false,
+        false,
+        a,
+      );
+      return;
+    }
+    if (c.model !== model || c.provider !== a.id) {
+      patch(c.id, change);
+      toast(change.switchNote);
+    }
+  }
+  function unlink(folder: string) {
+    if (
+      run ||
       !confirm(
         t(
-          "之后会将本分支历史（包括图片）发送至",
-          "之後會將本分支記錄（含圖片）傳送至",
-          "Future requests will send this branch including images to",
+          "解除此目录下所有聊天的关联并撤销读取授权？磁盘文件保留。",
+          "解除此目錄下所有對話關聯及讀取授權？磁碟檔案會保留。",
+          "Unlink all chats and revoke read permissions? Files will be kept.",
         ) +
-          " " +
-          a.name +
-          " (" +
-          new URL(a.base).host +
-          "). " +
-          t(
-            "仅带正文和图片，缓存可能失效。继续？",
-            "僅傳送正文和圖片，快取可能失效。繼續？",
-            "Only text and images migrate. Cache reuse may change. Continue?",
-          ),
+          "\n" +
+          folder,
       )
     )
       return;
-    patch(c.id, {
-      provider: a.id,
-      model: m,
-      ...(c.provider !== a.id ? { rules: "", search: "" } : {}),
-    });
-    show("");
+    invoke("revoke_folder", { folder })
+      .then(() =>
+        set((old) => {
+          const projects = { ...old.projects };
+          delete projects[folder];
+          return {
+            ...old,
+            projects,
+            threads: old.threads.map((x) =>
+              x.folder === folder
+                ? { ...x, folder: undefined, rules: "", search: "" }
+                : x,
+            ),
+          };
+        }),
+      )
+      .catch(fail);
   }
+  function togglePanel() {
+    panel(!right);
+    if (c) patch(c.id, { panelOpen: !right });
+  }
+  useEffect(() => {
+    const a = d.appearance || {},
+      style = document.documentElement.style;
+    style.setProperty("--left", (a.left || 260) + "px");
+    style.setProperty("--right", (a.right || 400) + "px");
+    style.setProperty("--message-size", (a.size || 14) + "px");
+    document.documentElement.dataset.compact = String(!!a.compact);
+  }, [d.appearance]);
+  useEffect(() => {
+    if (jump < 0 || layer) return;
+    const node = list.current?.querySelectorAll("article")[jump];
+    node?.scrollIntoView({ block: "center" });
+    node?.classList.add("matched");
+    setTimeout(() => node?.classList.remove("matched"), 2500);
+    goTo(-1);
+  }, [jump, layer, c?.id]);
   function stop() {
     if (run) invoke("stop", { id: run.id }).catch(fail);
   }
@@ -241,9 +356,9 @@ function App() {
         const f: Record<string, () => void> = {
           n: () => start(),
           k: () => search(),
-          m: () => !run && show("model"),
+          m: () => picker(),
           b: () => collapse(!left),
-          j: () => panel(!right),
+          j: togglePanel,
           ".": stop,
           ",": settingsPage,
         };
@@ -290,7 +405,7 @@ function App() {
             text?: string;
           }>("dropped", { path });
           if (v.folder) folders.push(v.folder);
-          else if (current && v.image) patch(current.id, { image: v.image });
+          else if (current && v.image) addImage(current.id, v.image);
           else if (current && v.text)
             set((d) => ({
               ...d,
@@ -425,6 +540,9 @@ function App() {
     asBranch = false,
     keepDraft = false,
     recovery = false,
+    p: Provider | undefined = ps.find(
+      (a) => a.id === base.provider && !a.extra?.disabled?.includes(base.model),
+    ),
   ) {
     if (sending.current || !p) return;
     if (base.search === "native" && p.protocol === "chat") {
@@ -492,7 +610,9 @@ function App() {
       draftFile: keepDraft ? base.draftFile : false,
       draft: keepDraft ? base.draft : "",
       image: keepDraft ? base.image : "",
+      moreImages: keepDraft ? base.moreImages : [],
       messages: history,
+      switchNote: undefined,
       updated: Date.now(),
     };
     if ((d.auto || d.prefs?.naming) && x.source === "default" && first) {
@@ -508,13 +628,19 @@ function App() {
       role: "assistant",
       text: "",
       model: x.model,
+      switchNote: base.switchNote,
+      preset: d.presets?.find((p) => p.id === base.preset)?.name,
       source: p.name,
       provider: p.id,
       protocol: p.protocol,
       cut: plan.cut,
       outline: plan.outline,
       imageInfo: plan.history
-        .filter((m) => m.image)
+        .flatMap((m) =>
+          [m.image, ...m.more_images]
+            .filter(Boolean)
+            .map((image) => ({ image })),
+        )
         .map(
           (m) =>
             m.image.split(";")[0] +
@@ -526,6 +652,13 @@ function App() {
     };
     running({ id, thread: x.id, msg });
     channel.onmessage = (v) => {
+      if (
+        v.log?.kind === "artifact" &&
+        base.panelOpen !== false &&
+        latest.current.current?.id === x.id &&
+        innerWidth >= 960
+      )
+        panel(true);
       if (v.log) msg = { ...msg, logs: [...(msg.logs || []), v.log] };
       else msg = { ...msg, ...v };
       running((old) => (old?.id === id ? { id, thread: x.id, msg } : old));
@@ -565,7 +698,10 @@ function App() {
     if (
       c.image &&
       !confirm(
-        t("将此图片发送到", "將此圖片傳送至", "Send this image to") +
+        1 +
+          (c.moreImages?.length || 0) +
+          " " +
+          t("张图片将发送到", "張圖片將傳送至", "image(s) will be sent to") +
           " " +
           p.name +
           " (" +
@@ -590,7 +726,13 @@ function App() {
       return;
     send(c, [
       ...c.messages,
-      { role: "user", text: c.draft, image: c.image, fileText: c.draftFile },
+      {
+        role: "user",
+        text: c.draft,
+        image: c.image,
+        moreImages: c.moreImages,
+        fileText: c.draftFile,
+      },
     ]);
   }
   function fork(i: number, edit = false) {
@@ -599,6 +741,7 @@ function App() {
     if (edit) {
       b.draft = c.messages[i].text;
       b.image = c.messages[i].image;
+      b.moreImages = c.messages[i].moreImages;
       b.draftFile = c.messages[i].fileText;
     }
     add(b);
@@ -610,6 +753,32 @@ function App() {
       ),
     );
   }
+  function addImage(id: string, url: string) {
+    set((old) => ({
+      ...old,
+      threads: old.threads.map((a) => {
+        if (a.id !== id) return a;
+        const others = a.moreImages || [];
+        if (a.image && others.length >= 5) {
+          setTimeout(
+            () =>
+              toast(
+                L(old.lang)(
+                  "每条消息最多 6 张图片",
+                  "每則訊息最多 6 張圖片",
+                  "Up to six images per message",
+                ),
+              ),
+            0,
+          );
+          return a;
+        }
+        return a.image
+          ? { ...a, moreImages: [...others, url] }
+          : { ...a, image: url, moreImages: [] };
+      }),
+    }));
+  }
   function attach(file?: File) {
     if (!file || !c) return;
     if (
@@ -620,7 +789,7 @@ function App() {
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => patch(c.id, { image: String(reader.result) });
+    reader.onload = () => addImage(c.id, String(reader.result));
     reader.readAsDataURL(file);
   }
   async function folder() {
@@ -822,7 +991,9 @@ function App() {
             </div>
             <nav>
               {[true, false].map((pin) => {
-                const group = threads.filter((x) => !!x.pin === pin);
+                const group = threads.filter(
+                  (x) => !!x.pin === pin && (pin || !x.folder),
+                );
                 return group.length ? (
                   <React.Fragment key={String(pin)}>
                     <h3>
@@ -834,6 +1005,16 @@ function App() {
                   </React.Fragment>
                 ) : null;
               })}
+              <WorkspaceList
+                d={d}
+                threads={threads}
+                row={threadRow}
+                start={start}
+                update={update}
+                unlink={unlink}
+                busy={!!run}
+                t={t}
+              />
             </nav>
             <div className="foot">
               <button
@@ -863,6 +1044,7 @@ function App() {
               </button>
             </div>
           </aside>
+          {!left && <Resize side="left" d={d} update={update} t={t} />}
           <main>
             <header>
               <div className="hamb">
@@ -899,6 +1081,24 @@ function App() {
                 </div>
               )}
               <div className="grow" />
+              {!!d.presets?.length && (
+                <select
+                  className="presetPick"
+                  disabled={!!run}
+                  aria-label={t("预设", "預設", "Preset")}
+                  value={c.preset || ""}
+                  onChange={(e) => patch(c.id, { preset: e.target.value })}
+                >
+                  <option value="">
+                    {t("默认预设", "預設值", "Default preset")}
+                  </option>
+                  {d.presets.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               {run ? (
                 <>
                   <button className="status" onClick={() => select(run.thread)}>
@@ -916,9 +1116,7 @@ function App() {
               ) : (
                 <button
                   className="pick"
-                  onClick={() =>
-                    ps.length ? (find(""), show("model")) : wizard()
-                  }
+                  onClick={() => (ps.length ? picker() : wizard())}
                 >
                   <span>{p ? p.name + " / " + c.model : chooseModel}</span>
                   <Icon name="ChevronDown" />
@@ -927,7 +1125,7 @@ function App() {
               {icon(
                 "PanelRight",
                 t("会话详情", "對話詳細資訊", "Chat details"),
-                () => panel(!right),
+                togglePanel,
               )}
             </header>
             <div
@@ -938,6 +1136,7 @@ function App() {
                 const el = e.currentTarget;
                 follow.current =
                   el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+                moreBelow(!follow.current);
               }}
             >
               {!messages.length && (
@@ -984,14 +1183,27 @@ function App() {
                       key={c.id + "-" + i}
                       className={user ? "user" : "assistant"}
                     >
-                      {m.image && (
-                        <img
-                          src={m.image}
-                          alt={t("附件", "附件", "Attachment")}
-                        />
+                      {m.switchNote && (
+                        <div className="switchNote">{m.switchNote}</div>
+                      )}
+                      {m.moreImages?.length ? (
+                        <div className="gallery">
+                          {[m.image, ...m.moreImages].map((src, j) => (
+                            <img key={j} src={src} alt={String(j + 1)} />
+                          ))}
+                        </div>
+                      ) : (
+                        m.image && (
+                          <img
+                            src={m.image}
+                            alt={t("附件", "附件", "Attachment")}
+                          />
+                        )
                       )}
                       {(m.thought || m.hidden) && (
-                        <details>
+                        <details
+                          open={d.appearance?.thinking === "open" || undefined}
+                        >
                           <summary>
                             <Icon name="Lightbulb" />
                             {t(
@@ -999,6 +1211,17 @@ function App() {
                               "服務端提供的思考內容",
                               "Provider reasoning or summary",
                             )}{" "}
+                            {live &&
+                              !m.text &&
+                              d.appearance?.thinking !== "hidden" && (
+                                <small className="peek">
+                                  {m.thought
+                                    ?.trim()
+                                    .split("\n")
+                                    .pop()
+                                    ?.slice(-90)}
+                                </small>
+                              )}
                             {m.thoughtMs != null
                               ? Math.round(m.thoughtMs / 100) / 10 + " s"
                               : ""}{" "}
@@ -1046,10 +1269,7 @@ function App() {
                       {user ? (
                         <div className="bubble">{m.text}</div>
                       ) : (
-                        <div
-                          className="markdown"
-                          dangerouslySetInnerHTML={{ __html: md(m.text) }}
-                        />
+                        <CodeCopy html={md(m.text)} t={t} fail={fail} />
                       )}
                       {!!m.logs?.length && (
                         <Trail logs={m.logs} t={t} fail={fail} />
@@ -1110,7 +1330,7 @@ function App() {
                         <div className="actions">
                           {!user && (
                             <small>
-                              {m.model} · {m.source} · {m.ms} ms
+                              {m.model} · {m.source} · {m.ms} ms {m.preset}
                             </small>
                           )}
                           {icon("Copy", t("复制", "複製", "Copy"), () =>
@@ -1121,6 +1341,37 @@ function App() {
                               )
                               .catch(fail),
                           )}
+                          {icon(
+                            "Pin",
+                            m.pinned
+                              ? t(
+                                  "取消固定上下文",
+                                  "取消固定上下文",
+                                  "Unpin context",
+                                )
+                              : t("固定上下文", "固定上下文", "Pin context"),
+                            () =>
+                              patch(c.id, {
+                                messages: c.messages.map((v, n) =>
+                                  n === i ? { ...v, pinned: !m.pinned } : v,
+                                ),
+                              }),
+                            !!run,
+                          )}
+                          {m.pinned && (
+                            <small>{t("已固定", "已固定", "Pinned")}</small>
+                          )}
+                          {!user &&
+                            icon(
+                              "ChevronDown",
+                              t(
+                                "用其他模型重新生成",
+                                "使用其他模型重新產生",
+                                "Regenerate with another model",
+                              ),
+                              () => picker(i),
+                              !!run,
+                            )}
                           {user && i === c.messages.length - 1 && (
                             <button
                               disabled={!!run || !p}
@@ -1161,12 +1412,37 @@ function App() {
                 })}
               </div>
             </div>
+            {below && (
+              <button
+                className="jump"
+                onClick={() => {
+                  if (list.current)
+                    list.current.scrollTop = list.current.scrollHeight;
+                  follow.current = true;
+                  moreBelow(false);
+                }}
+              >
+                {t("回到底部", "回到底部", "Jump to latest")}
+              </button>
+            )}
             <section className="compose">
               <div className="entry">
                 {c.image && (
                   <div className="row">
-                    <img src={c.image} alt="" />
-                    {icon("X", cancel, () => patch(c.id, { image: "" }))}
+                    <div className="gallery">
+                      {[c.image, ...(c.moreImages || [])].map((src, j, all) => (
+                        <div className="row" key={j}>
+                          <img src={src} alt={String(j + 1)} />
+                          {icon("X", cancel, () => {
+                            const next = all.filter((_, i) => i !== j);
+                            patch(c.id, {
+                              image: next[0] || "",
+                              moreImages: next.slice(1),
+                            });
+                          })}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
                 <textarea
@@ -1184,7 +1460,7 @@ function App() {
                   onPaste={(e) => {
                     if (e.clipboardData.files.length) {
                       e.preventDefault();
-                      attach(e.clipboardData.files[0]);
+                      Array.from(e.clipboardData.files).forEach(attach);
                     }
                   }}
                   onKeyDown={(e) => {
@@ -1203,10 +1479,11 @@ function App() {
                   <input
                     hidden
                     type="file"
+                    multiple
                     ref={picture}
                     accept="image/png,image/jpeg,image/webp"
                     onChange={(e) => {
-                      attach(e.target.files?.[0]);
+                      Array.from(e.target.files || []).forEach(attach);
                       e.target.value = "";
                     }}
                   />
@@ -1286,14 +1563,42 @@ function App() {
               </div>
             </section>
           </main>
+          {right && <Resize side="right" d={d} update={update} t={t} />}
           {right && (
             <section className="panel">
               <h2>
                 {t("会话详情", "對話詳細資訊", "Chat details")}
-                {icon("X", cancel, () => panel(false))}
+                {icon("X", cancel, togglePanel)}
               </h2>
               <p>{title(c)}</p>
               <small>{c.folder}</small>
+              {!c.folder && (
+                <button
+                  disabled={!!run}
+                  onClick={async () => {
+                    try {
+                      const dir = await invoke<string>("private_folder", {
+                        thread: c.id,
+                      });
+                      patch(c.id, {
+                        folder: dir,
+                        mode: "auto",
+                        rules: "",
+                        owned: true,
+                      });
+                    } catch (e) {
+                      fail(e);
+                    }
+                  }}
+                >
+                  <Icon name="Folder" />
+                  {t(
+                    "为本会话创建独立成果目录",
+                    "為此對話建立獨立成果目錄",
+                    "Create private output folder for this chat",
+                  )}
+                </button>
+              )}
               {c.folder && (
                 <button
                   disabled={!!run}
@@ -1309,6 +1614,46 @@ function App() {
                 >
                   {t("移除关联", "移除關聯", "Unlink folder")}
                 </button>
+              )}
+              {c.folder && (
+                <div className="row wrap">
+                  <button disabled={!!run} onClick={() => start(c.folder)}>
+                    <Icon name="Plus" />
+                    {label}
+                  </button>
+                  <button
+                    disabled={!!run || !p}
+                    onClick={() => {
+                      const folder = c.folder!;
+                      update({
+                        projects: {
+                          ...d.projects,
+                          [folder]: {
+                            ...d.projects?.[folder],
+                            model: c.model,
+                            provider: c.provider,
+                            preset: c.preset,
+                            mode: c.mode,
+                            exclusions: c.exclusions,
+                          },
+                        },
+                      });
+                      toast(
+                        t(
+                          "已保存工作区默认设置",
+                          "已儲存工作區預設設定",
+                          "Workspace defaults saved",
+                        ),
+                      );
+                    }}
+                  >
+                    {t(
+                      "保存模型、预设和模式为项目默认",
+                      "儲存模型、預設和模式為專案預設值",
+                      "Save model, preset and mode as defaults",
+                    )}
+                  </button>
+                </div>
               )}
               <Panel
                 c={c}
@@ -1362,16 +1707,26 @@ function App() {
               <h2>
                 {layer === "settings"
                   ? settings
-                  : layer === "model"
+                  : layer === "model" || layer === "transfer"
                     ? chooseModel
                     : layer === "folder"
                       ? t("关联文件夹", "關聯資料夾", "Link folder")
                       : history}
                 {icon("X", cancel, () => show(""))}
               </h2>
+              {layer === "transfer" && target && (
+                <Transfer
+                  target={target}
+                  c={c}
+                  t={t}
+                  cancel={() => show("model")}
+                  apply={(summary) => applySwitch(target, summary)}
+                />
+              )}
               {layer === "folder" && (
                 <>
                   <p>{dir}</p>
+                  <DirectorySummary key={dir} folder={dir} t={t} />
                   <small>
                     {t(
                       "仅索引名称和大小。模型可列出文件，发送内容前会另行确认。自动模式可在 outputs 新建文件。",
@@ -1380,6 +1735,26 @@ function App() {
                     )}
                   </small>
                   <button onClick={() => confirmDir(false)}>{cancel}</button>
+                  <button
+                    disabled={!!run}
+                    onClick={() => {
+                      patch(c.id, {
+                        folder: dir,
+                        rules: "",
+                        mode: "read",
+                        owned: false,
+                        exclusions: d.projects?.[dir]?.exclusions || "",
+                      });
+                      confirmDir(false);
+                      panel(true);
+                    }}
+                  >
+                    {t(
+                      "关联当前聊天，只读",
+                      "關聯目前對話，唯讀",
+                      "Link to current chat read-only",
+                    )}
+                  </button>
                   <button className="primary" onClick={() => confirmDir(true)}>
                     {label}
                   </button>
@@ -1452,6 +1827,14 @@ function App() {
                     <Icon name="Plus" />
                     {connect}
                   </button>
+                  <Presets
+                    d={d}
+                    c={c}
+                    update={update}
+                    t={t}
+                    select={(preset) => patch(c.id, { preset })}
+                    fail={fail}
+                  />
                   <Preferences
                     d={d}
                     c={c}
@@ -1459,6 +1842,68 @@ function App() {
                     fail={fail}
                     update={update}
                   />{" "}
+                  <details className="pref">
+                    <summary>
+                      {t("外观与阅读", "外觀與閱讀", "Appearance and reading")}
+                    </summary>
+                    <label>
+                      {t("正文字号", "正文字號", "Message font size")}{" "}
+                      {d.appearance?.size || 14} px
+                      <input
+                        type="range"
+                        min="12"
+                        max="22"
+                        value={d.appearance?.size || 14}
+                        onChange={(e) =>
+                          update({
+                            appearance: {
+                              ...d.appearance,
+                              size: +e.target.value,
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                    <label className="row">
+                      <input
+                        type="checkbox"
+                        checked={!!d.appearance?.compact}
+                        onChange={(e) =>
+                          update({
+                            appearance: {
+                              ...d.appearance,
+                              compact: e.target.checked,
+                            },
+                          })
+                        }
+                      />
+                      {t("紧凑布局", "緊湊版面", "Compact layout")}
+                    </label>
+                    <label>
+                      {t("思考内容", "思考內容", "Reasoning")}
+                      <select
+                        value={d.appearance?.thinking || "fold"}
+                        onChange={(e) =>
+                          update({
+                            appearance: {
+                              ...d.appearance,
+                              thinking: e.target.value,
+                            },
+                          })
+                        }
+                      >
+                        <option value="fold">
+                          {t("默认折叠", "預設摺疊", "Collapsed")}
+                        </option>
+                        <option value="open">
+                          {t("默认展开", "預設展開", "Expanded")}
+                        </option>
+                        <option value="hidden">
+                          {t("不显示预览", "不顯示預覽", "Hide preview")}
+                        </option>
+                      </select>
+                    </label>
+                  </details>
                   <h3>{t("会话命名", "對話命名", "Chat titles")}</h3>
                   <label className="row">
                     <input
@@ -1565,10 +2010,11 @@ function App() {
                       (x) =>
                         (x.trash ? "trash" : x.archive ? "archive" : "") ===
                           tab &&
-                        [title(x), ...x.messages.map((m) => m.text)]
+                        ([title(x), x.folder]
                           .join(" ")
                           .toLowerCase()
-                          .includes(query.toLowerCase()),
+                          .includes(query.toLowerCase()) ||
+                          x.messages.some((m) => matches(m, query))),
                     )
                     .map((x) => (
                       <div className="row" key={x.id}>
@@ -1577,6 +2023,10 @@ function App() {
                           onClick={() => {
                             patch(x.id, { archive: false, trash: false });
                             select(x.id);
+                            if (query)
+                              goTo(
+                                x.messages.findIndex((m) => matches(m, query)),
+                              );
                           }}
                         >
                           {title(x)}

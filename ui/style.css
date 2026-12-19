@@ -924,3 +924,192 @@ footer {
 .modelItem [aria-pressed="true"] {
   color: var(--accent);
 }
+
+.workspace {
+  margin-top: 4px;
+  min-width: 0;
+}
+.workspace > .row {
+  gap: 0;
+}
+.workspace > .row button {
+  padding: 6px;
+  min-width: 0;
+}
+.workspace .children {
+  margin-left: 9px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+}
+.workspace-edit {
+  background: var(--sub);
+  border-radius: 8px;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.workspace-edit input {
+  max-width: 100%;
+  padding: 6px;
+}
+.workspace-edit button {
+  font-size: 12px;
+}
+.workspace .item {
+  font-weight: 600;
+  flex: 1;
+}
+.workspace .thread .item {
+  font-weight: 400;
+}
+.presetPick {
+  font-size: 12px;
+  max-width: 135px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+  min-width: 0;
+}
+.transfer p {
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.transfer details {
+  border: 1px solid var(--border);
+  padding: 12px;
+  border-radius: 8px;
+  margin: 12px 0;
+}
+.markdown,
+.bubble {
+  font-size: var(--message-size, 14px);
+}
+[data-compact="true"] .messages article {
+  padding-block: 3px;
+  margin-block: 4px;
+}
+[data-compact="true"] .thread button {
+  padding-block: 4px;
+}
+.matched {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+.peek {
+  display: block;
+  max-width: 42vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.switchNote {
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 8px 0 16px;
+}
+.jump {
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  align-self: center;
+  box-shadow: var(--shadow);
+  margin-top: -36px;
+  z-index: 2;
+  background: var(--surface);
+}
+.resize {
+  width: 6px;
+  margin-inline: -3px;
+  cursor: col-resize;
+  touch-action: none;
+  position: relative;
+  z-index: 3;
+  flex: none;
+}
+.resize:hover,
+.resize:focus-visible {
+  background: var(--accent);
+}
+@media (min-width: 960px) {
+  .shell:not(.toggle) aside {
+    width: clamp(220px, var(--left, 260px), 360px);
+  }
+  .panel {
+    width: min(
+      clamp(320px, var(--right, 400px), 50vw),
+      calc(100vw - var(--left, 260px) - 480px)
+    );
+  }
+}
+@media (max-width: 959px) {
+  .resize {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  .presetPick {
+    max-width: 65px;
+  }
+  .branches {
+    flex-shrink: 0;
+  }
+}
+
+.gallery {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-height: 240px;
+  overflow: auto;
+}
+.gallery img {
+  max-width: 180px;
+  max-height: 160px;
+  border-radius: 8px;
+  object-fit: contain;
+}
+.imagePreview {
+  max-width: 100%;
+  max-height: 380px;
+  object-fit: contain;
+}
+.gridPreview {
+  overflow: auto;
+  max-height: 380px;
+  max-width: 100%;
+  border-radius: 6px;
+  background: var(--surface);
+  padding: 8px;
+}
+.gridPreview table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.gridPreview td {
+  border: 1px solid var(--border);
+  padding: 6px 12px;
+  white-space: pre;
+  max-width: 360px;
+  overflow: auto;
+}
+.gridPreview tr:first-child {
+  background: var(--sub);
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+}
+.snippet {
+  position: relative;
+}
+.snippet > button {
+  position: absolute;
+  right: 8px;
+  top: 6px;
+  padding: 4px 8px;
+  background: var(--surface);
+  font-size: 12px;
+}
+.snippet pre {
+  padding-top: 44px;
+}
