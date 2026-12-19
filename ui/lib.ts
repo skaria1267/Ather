@@ -13,6 +13,7 @@ export type Provider = {
   cache: string;
 };
 export type Message = {
+  fileText?: boolean;
   logs?: import("./work").Log[];
   ask?: import("./work").Approval | null;
   role: string;
@@ -29,6 +30,7 @@ export type Message = {
   ms?: number;
 };
 export type Thread = {
+  draftFile?: boolean;
   namingUsage?: Record<string, number>;
   mode?: string;
   search?: string;
@@ -221,6 +223,7 @@ export function branch(c: Thread, count: number): Thread {
     ...c,
     id: uuid(),
     pin: false,
+    draftFile: false,
     archive: false,
     draft: "",
     image: "",

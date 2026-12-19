@@ -1,12 +1,14 @@
 # Aether 桌面 AI 助手
 
-Windows 11 x64 聊天客户端，使用你选择的模型接口。当前为 0.1 预览版。界面默认简体中文，欢迎页右上角和聊天侧栏可以切换繁體中文或 English。语言、主题和会话在重启后保留。
+Windows 11 x64 聊天客户端，使用你选择的模型接口。当前为 0.2.0 实测预览版。界面默认简体中文，欢迎页右上角和聊天侧栏可以切换繁體中文或 English。语言、主题和会话在重启后保留。
 
 ## 从 GitHub 下载
 
-1. 登录有此仓库权限的 GitHub 账号，打开 [Windows x64 构建记录](https://github.com/skaria1267/Ather/actions/workflows/windows.yml)，选一次成功的构建。
-2. 在页面下方 Artifacts 下载 Aether-Windows-x64 并解压。构建产物保留 30 天。过期后可在同一页面选择 Run workflow 重新生成。
-3. 双击 Aether.exe 免安装启动，或者用 Aether-Setup.exe 安装到当前账户。两者都需要 Microsoft Edge WebView2 Runtime，无需安装开发工具。预览版未签名，安装前可用 PowerShell 的 Get-FileHash 核对 SHA256.txt。
+推荐下载 [Aether 0.2.0 预览版](https://github.com/skaria1267/Ather/releases/tag/v0.2.0) 中的 **Aether-Windows-x64.zip**，解压后双击 Aether.exe。同一页面也提供单文件 EXE 和安装包，任选一个即可。已有数据建议先备份。
+
+- 普通用户启动，需要 WebView2 Runtime。应用未签名。可用 PowerShell 的 Get-FileHash 对照 Release 内的 SHA256.txt。
+- [测试指南](TESTING.md) 包括两份 CSV 的验收步骤、使用示例和依赖。
+- [构建历史](https://github.com/skaria1267/Ather/actions/workflows/windows.yml) 也提供有时效的测试产物。只有指定发布提交且 Windows 测试通过才会创建预发布版。
 
 ## 连接模型
 
@@ -30,7 +32,18 @@ Windows 11 x64 聊天客户端，使用你选择的模型接口。当前为 0.1 
 - Rust 后端使用当前 Windows 用户的 DPAPI 保护密钥。聊天文字、图片、草稿、目录路径和设置保存在用户本地数据目录 com.skaria1267.aether 下的 SQLite 数据库中，聊天数据没有额外加密。免安装版也使用这个目录。回收站保留已删除的会话。
 - 发送时会把当前分支历史中的文字、图片和全局提示词发往所选供应商。修改供应商地址也会影响使用该配置的旧分支。切换前请核对目标地址和历史内容。
 - 当前按整份会话状态写入数据库，总状态上限 64 MiB。含大量图片的分支会增大存储量。建议一次只开一个实例。出现保存失败时，关闭前先保留重要内容。
-- 选择工作区目前只关联目录路径。尚未开放工作区文件读写、工具执行、PowerShell、联网搜索、Office 或浏览器自动化。详见 [任务与验收](TASKS.md)。
+- 工作区由用户选择或拖入，按文件夹逐个确认。列表默认排除部分敏感项。模型可获取目录和文件名，内容读取有审批。请勿向模型开放存有敏感数据的目录。工具可能自动在 outputs 新建文件，编辑时保留原件并另写副本。
+- 任务和用量可以从消息下方或右侧面板查看，审批及操作摘要写入本地 SQLite。关闭程序后不会自动重放任务。历史消息的工具记录用于本地审阅，下一轮发送可迁移的文字和图片。
+- 可选宿主机命令拥有当前用户权限。关闭应用或停止请求并不会撤销之前的操作。联网默认关闭，禁止把不可信网页内容视为授权。Office 和浏览器默认关闭，设置页仅扫描常见安装路径。详见 [任务与验收](TASKS.md)。
+
+## 工作区
+
+普通聊天采用供应商的流式设置。工作区或开启联网后，改用按轮非流式工具调用，需要供应商支持原生函数调用。三种协议各自处理工具返回 ID。若兼容服务只支持流式或不支持 tools，请先新建普通聊天测试。
+
+- CSV 汇总工具以分为单位计算，使用独立读取器检查表格。DOCX、PPTX 使用内置文档生成器，无需 Office。打开文档前仍需核对内容和版面。
+- 只有本次运行中新建、哈希未变的 Office 工作簿、文档和演示文稿可以使用 Office 导出。关闭已打开的相应 Office 应用后再试。
+- 浏览器压缩包内含独立 Node 运行时和 Playwright Core。解压到 EXE 旁后需能看到 Aether-Browser 目录。使用专用资料目录，页面加载期间可手动查看。只用于公开、可信网站，不支持任意表单或上传。
+- 模型命名可关闭，默认本地截取。启用模型命名会把普通聊天的首条消息文字发送给命名模型，含拖入文本的草稿、工作区聊天和图片不使用命名模型。
 
 ## 开发验证
 
@@ -40,8 +53,8 @@ Windows 11 x64 聊天客户端，使用你选择的模型接口。当前为 0.1 
 npm ci
 npm test
 node tests/branches.mjs
-cargo test --release --manifest-path src-tauri/Cargo.toml
+cargo test --locked --release --manifest-path src-tauri/Cargo.toml
 npm run tauri -- build --bundles nsis
 ```
 
-npm test 检查界面禁用字符、TypeScript 和前端产物并生成图标。浏览器测试模拟桌面 IPC。Rust 测试使用固定数据及回环 HTTP 服务，不需要真实密钥。打包后在含中文和空格的路径启动程序，检查进程存活 8 秒。该检查不覆盖 Windows 人工交互、所有显示缩放比例或真实供应商的响应。
+npm test 检查界面禁用字符、TypeScript 和前端产物并生成图标。浏览器测试模拟桌面 IPC。Rust 测试使用固定数据及回环 HTTP 服务，不需要真实密钥。打包后在含中文和空格的路径启动程序，检查进程存活 8 秒且具有主窗口句柄。该检查不覆盖 Windows 人工交互、所有显示缩放比例或真实供应商的响应。

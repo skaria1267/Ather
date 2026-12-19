@@ -290,7 +290,7 @@ function App() {
               ...d,
               threads: d.threads.map((a) =>
                 a.id === current.id
-                  ? { ...a, draft: a.draft + "\n" + v.text }
+                  ? { ...a, draftFile: true, draft: a.draft + "\n" + v.text }
                   : a,
               ),
             }));
@@ -324,6 +324,7 @@ function App() {
     if (
       !d.prefs?.naming ||
       x.folder ||
+      first.fileText ||
       x.source === "manual" ||
       !first.text.trim() ||
       x.messages.length !== 1
@@ -449,6 +450,7 @@ function App() {
     const first = history[0];
     const x = {
       ...thread,
+      draftFile: keepDraft ? base.draftFile : false,
       draft: keepDraft ? base.draft : "",
       image: keepDraft ? base.image : "",
       messages: history,
@@ -522,7 +524,24 @@ function App() {
       )
     )
       return;
-    send(c, [...c.messages, { role: "user", text: c.draft, image: c.image }]);
+    if (
+      c.draftFile &&
+      !confirm(
+        t(
+          "草稿包含拖入的文件内容，确认发送给",
+          "草稿包含拖入的檔案內容，確認傳送至",
+          "Send dropped file contents in this draft to",
+        ) +
+          " " +
+          p.base +
+          " ?",
+      )
+    )
+      return;
+    send(c, [
+      ...c.messages,
+      { role: "user", text: c.draft, image: c.image, fileText: c.draftFile },
+    ]);
   }
   function fork(i: number, edit = false) {
     if (!c || run) return;
@@ -530,6 +549,7 @@ function App() {
     if (edit) {
       b.draft = c.messages[i].text;
       b.image = c.messages[i].image;
+      b.draftFile = c.messages[i].fileText;
     }
     add(b);
     toast(
