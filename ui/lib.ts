@@ -1,6 +1,18 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
 export { invoke, Channel };
 export type Provider = {
+  extra?: {
+    headers?: string;
+    proxy?: string;
+    body?: string;
+    timeout?: number;
+    tags?: boolean;
+    context?: number;
+    rates?: string;
+    favorites?: string[];
+    disabled?: string[];
+    caps?: Record<string, Record<string, string>>;
+  };
   id: string;
   name: string;
   base: string;
@@ -13,6 +25,17 @@ export type Provider = {
   cache: string;
 };
 export type Message = {
+  protocol?: string;
+  requestId?: string;
+  status?: number;
+  finish?: string;
+  latency?: number;
+  stream?: boolean;
+  thoughtMs?: number;
+  cost?: number;
+  imageInfo?: string;
+  cut?: number;
+  outline?: string;
   fileText?: boolean;
   logs?: import("./work").Log[];
   ask?: import("./work").Approval | null;
@@ -30,6 +53,7 @@ export type Message = {
   ms?: number;
 };
 export type Thread = {
+  exclusions?: string;
   draftFile?: boolean;
   namingUsage?: Record<string, number>;
   mode?: string;
@@ -160,9 +184,9 @@ export const errorText = (e: string, n: number) => {
     ],
     storage: ["本地存储出错", "本機儲存錯誤", "Local storage error"],
     header: [
-      "请选择有效的 X- 自定义头",
-      "請選擇有效的 X- 自訂標頭",
-      "Use a valid custom X- header",
+      "存在保留字段或无效的请求头，请检查高级配置",
+      "請檢查保留欄位與自訂標頭",
+      "Check protected fields and request headers",
     ],
     empty: [
       "未收到可展示内容",

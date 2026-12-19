@@ -24,7 +24,11 @@ pub struct Options {
     pub budget: u32,
     pub wait: u64,
     pub rules: String,
-    pub naming: bool,
+    pub domains: Vec<String>,
+    pub exclusions: Vec<String>,
+    pub max_cost: f64,
+    pub search_cost: f64,
+    pub recovery: bool,
 }
 impl Options {
     pub fn active(&self) -> bool {
@@ -38,14 +42,20 @@ pub fn time() -> u128 {
         .as_millis()
 }
 #[tauri::command]
-pub fn decide(store: tauri::State<Store>, ticket: String, allow: bool) -> Result<()> {
+pub fn decide(
+    store: tauri::State<Store>,
+    ticket: String,
+    allow: bool,
+    remember: Option<bool>,
+) -> Result<()> {
     let tx = store
         .pending
         .lock()
         .map_err(|_| "storage")?
         .remove(&ticket)
         .ok_or("stopped")?;
-    tx.send(allow).map_err(|_| "stopped".into())
+    tx.send((allow, remember.unwrap_or(false)))
+        .map_err(|_| "stopped".into())
 }
 #[tauri::command]
 pub fn journal(store: tauri::State<Store>, thread: String) -> Result<Value> {
@@ -76,6 +86,7 @@ struct Run<'a> {
     approved: HashMap<String, String>,
     generated: HashMap<String, String>,
     searches: u32,
+    remember: bool,
 }
 impl Run<'_> {
     fn event(&self, mut e: Value) -> Result<()> {
@@ -105,7 +116,8 @@ impl Run<'_> {
             .map_err(|_| "storage")?
             .insert(ticket.clone(), tx);
         self.chan.send(json!({"ask":{"ticket":ticket,"action":action,"detail":detail,"target":self.p.base,"model":self.model,"folder":self.o.folder}})).map_err(|_|"stopped")?;
-        let allowed = rx.await.unwrap_or(false);
+        let (allowed, remember) = rx.await.unwrap_or((false, false));
+        self.remember = remember && action == "read";
         self.event(json!({"kind":action,"allowed":allowed,"ticket":ticket}))?;
         self.chan.send(json!({"ask":null})).map_err(|_| "stopped")?;
         if allowed {
@@ -120,8 +132,12 @@ impl Run<'_> {
         }
         let mut pending = vec![];
         for path in paths {
+            self.check_path(path)?;
             let bytes = files::read(self.dir.as_ref().ok_or("blocked")?, path, 4 * 1024 * 1024)?;
             let hash = files::hash(&bytes);
+            if action=="read"&&!self.o.recovery&&self.store.db()?.query_row("SELECT EXISTS(SELECT 1 FROM grants WHERE folder=? AND provider=? AND base=? AND path=? AND digest=?)",rusqlite::params![self.o.folder,self.p.id,self.p.base,path,hash],|r|r.get::<_,bool>(0)).map_err(|_|"storage")?{
+            self.approved.insert(path.clone(),hash.clone());self.event(json!({"kind":"input","path":path,"hash":hash,"scope":"project"}))?;
+            }
             if self.approved.get(path) != Some(&hash) {
                 pending.push(json!({"path":path,"size":bytes.len(),"hash":hash}))
             }
@@ -131,6 +147,9 @@ impl Run<'_> {
             for x in pending {
                 let file = s(&x["path"]);
                 let h = s(&x["hash"]);
+                if self.remember {
+                    self.store.db()?.execute("INSERT OR REPLACE INTO grants(folder,provider,base,path,digest) VALUES(?,?,?,?,?)",rusqlite::params![self.o.folder,self.p.id,self.p.base,file,h]).map_err(|_|"storage")?;
+                }
                 self.approved.insert(file.to_owned(), h.to_owned());
                 self.event(json!({"kind":"input","path":file,"hash":h}))?;
             }
@@ -154,7 +173,22 @@ impl Run<'_> {
                 self.generated
                     .insert(path.into(), s(&obj["hash"]).to_owned());
             }
-            self.event(json!({"kind":"artifact","file":obj,"folder":self.o.folder}))?;
+            let id = {
+                let db = self.store.db()?;
+                super::changes::track(&db, &self.o.thread, self.id, &self.o.folder, obj)?
+            };
+            self.event(json!({"kind":"artifact","file":obj,"folder":self.o.folder,"change":id}))?;
+        }
+        Ok(())
+    }
+    fn check_path(&self, path: &str) -> Result<()> {
+        if path.split(['/', '\\']).any(|c| {
+            self.o
+                .exclusions
+                .iter()
+                .any(|e| !e.is_empty() && c.eq_ignore_ascii_case(e))
+        }) {
+            return Err("blocked".into());
         }
         Ok(())
     }
@@ -165,9 +199,24 @@ impl Run<'_> {
                 .map_err(|_| "format".to_string())
         };
         let dir = self.dir.clone();
-        let write = self.o.mode == "auto";
+        let write = self.o.mode == "auto" && !self.o.recovery;
+        self.check_path(path)?;
+        if write && matches!(name, "summarize_csv" | "write_file" | "edit_file") {
+            self.check_path("outputs")?;
+            self.check_path(s(&args["copy"]))?;
+        }
         if matches!(name, "web_search" | "read_webpage" | "browse_page") {
             if self.o.search.is_empty() || self.searches >= self.o.budget.clamp(1, 10) {
+                return Err("limit".into());
+            }
+            if name != "web_search" {
+                check_domain(s(&args["url"]), &self.o.domains)?;
+            }
+            if name == "web_search"
+                && self.o.max_cost > 0.
+                && (self.o.search_cost <= 0.
+                    || ((self.searches + 1) as f64) * self.o.search_cost > self.o.max_cost)
+            {
                 return Err("limit".into());
             }
             self.searches += 1;
@@ -202,13 +251,22 @@ impl Run<'_> {
                 json!({"url":if search{&self.o.endpoint}else{query},"query":query}),
             )
             .await?;
-            let v = web::run(&self.o.endpoint, query, search).await?;
+            let mut v = web::run(&self.o.endpoint, query, search).await?;
+            if let Some(src) = v["sources"].as_array_mut() {
+                src.retain(|x| check_domain(s(&x["url"]), &self.o.domains).is_ok());
+            }
             self.event(json!({"kind":"sources","sources":v["sources"],"url":v["url"]}))?;
             return Ok(v);
         }
         let dir = dir.ok_or("blocked")?;
         match name {
-            "list_directory" => files::list(&dir, path),
+            "list_directory" => {
+                let mut rows = files::list(&dir, path)?;
+                if let Some(a) = rows.as_array_mut() {
+                    a.retain(|r| self.check_path(s(&r["name"])).is_ok());
+                }
+                Ok(rows)
+            }
             "read_file" | "search_files" => {
                 let names = if name == "read_file" {
                     vec![path.to_owned()]
@@ -273,11 +331,13 @@ impl Run<'_> {
                 if old.is_empty() || body.matches(old).count() != 1 {
                     return Err("conflict".into());
                 }
-                let v = docs::document(
+                let mut v = docs::document(
                     &dir,
                     s(&args["copy"]),
                     &body.replacen(old, s(&args["new"]), 1),
                 )?;
+                v["original"] = json!(path);
+                v["originalHash"] = json!(self.approved.get(path));
                 self.record_file(&v, false)?;
                 Ok(v)
             }
@@ -310,6 +370,19 @@ impl Run<'_> {
     }
 }
 
+fn check_domain(raw: &str, domains: &[String]) -> Result<()> {
+    let u = web::valid(raw)?;
+    let host = u.host_str().ok_or("address")?;
+    if domains.is_empty()
+        || domains
+            .iter()
+            .any(|d| host == d || host.ends_with(&format!(".{d}")))
+    {
+        Ok(())
+    } else {
+        Err("blocked".into())
+    }
+}
 pub(crate) fn definitions(o: &Options, p: &str) -> Vec<Value> {
     let mut tools = vec![];
     let mut add = |name: &str, desc: &str, keys: &[&str]| {
@@ -374,10 +447,18 @@ pub(crate) fn definitions(o: &Options, p: &str) -> Vec<Value> {
         }
     }
     if o.search == "native" && p == "responses" {
-        tools.push(json!({"type":"web_search"}))
+        let mut tool = json!({"type":"web_search"});
+        if !o.domains.is_empty() {
+            tool["filters"] = json!({"allowed_domains":o.domains});
+        }
+        tools.push(tool)
     }
     if o.search == "native" && p == "claude" {
-        tools.push(json!({"type":"web_search_20250305","name":"web_search","max_uses":o.budget.clamp(1,10)}))
+        let mut tool = json!({"type":"web_search_20250305","name":"web_search","max_uses":o.budget.clamp(1,10)});
+        if !o.domains.is_empty() {
+            tool["allowed_domains"] = json!(o.domains)
+        }
+        tools.push(tool)
     }
     tools
 }
@@ -443,6 +524,20 @@ pub async fn execute(
     channel: Channel<Value>,
     o: Options,
 ) -> Result<Value> {
+    let mut o = o;
+    if o.recovery {
+        o.mode = "read".into();
+        o.search.clear();
+        o.shell = false;
+        o.office = false;
+        o.rules.clear();
+    }
+    if o.search == "native" && o.max_cost > 0. {
+        if o.search_cost <= 0. || o.search_cost > o.max_cost {
+            return Err("limit".into());
+        }
+        o.budget = o.budget.min((o.max_cost / o.search_cost).floor() as u32)
+    }
     let dir = if o.folder.is_empty() {
         None
     } else {
@@ -469,6 +564,7 @@ pub async fn execute(
         approved: HashMap::new(),
         generated: HashMap::new(),
         searches: 0,
+        remember: false,
     };
     let mut body = payload(&p, model.clone(), history, prompt, p.stream)?;
     let tools = definitions(&run.o, &p.protocol);
@@ -493,6 +589,16 @@ pub async fn execute(
     let mut count = 0;
     for n in 1..=run.o.rounds.clamp(1, 20) {
         run.num = n;
+        if run.o.search == "native" {
+            if n > 1 {
+                if let Some(arr) = body["tools"].as_array_mut() {
+                    arr.retain(|t| t["type"] == "function" || t.get("input_schema").is_some());
+                }
+                body.as_object_mut().unwrap().remove("max_tool_calls");
+            } else if proto == "responses" {
+                body["max_tool_calls"] = json!(run.o.budget.clamp(1, 10));
+            }
+        }
         run.event(json!({"kind":"request"}))?;
         if body.to_string().len() > 32 * 1024 * 1024 {
             return Err("size".into());
@@ -558,7 +664,17 @@ pub async fn execute(
                 return Err("blocked".into());
             }
             let signature = json!([name, args]);
-            let output = if let Some((prior, value)) = completed.get(&call) {
+            let previous = completed.get(&call).or_else(|| {
+                if matches!(
+                    name.as_str(),
+                    "summarize_csv" | "write_file" | "edit_file" | "office_export"
+                ) {
+                    completed.values().find(|(x, _)| *x == signature)
+                } else {
+                    None
+                }
+            });
+            let output = if let Some((prior, value)) = previous {
                 if prior != &signature {
                     return Err("conflict".into());
                 }
@@ -730,7 +846,7 @@ async fn sales_tool_over_http() {
         let approve = async {
             loop {
                 if let Some(tx) = store.pending.lock().unwrap().remove("test:1") {
-                    tx.send(allowed).unwrap();
+                    tx.send((allowed, false)).unwrap();
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await

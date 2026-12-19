@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod agent;
+mod changes;
 mod config;
 mod docs;
 mod files;
@@ -17,7 +18,7 @@ use tokio::sync::oneshot;
 type Result<T> = std::result::Result<T, String>;
 struct Store {
     db: Mutex<Connection>,
-    pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    pending: Mutex<HashMap<String, oneshot::Sender<(bool, bool)>>>,
     runs: Mutex<HashMap<String, oneshot::Sender<()>>>,
 }
 
@@ -51,7 +52,8 @@ fn init(db: &Connection) -> Result<()> {
  INSERT OR IGNORE INTO state VALUES(1,'{}');
  CREATE TABLE IF NOT EXISTS audit(thread TEXT NOT NULL,data TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS thread_index ON audit(thread);
- PRAGMA user_version=2;").map_err(|_|"storage".to_string())
+ ").map_err(|_|"storage".to_string())?;
+    changes::migrate(db)
 }
 impl Store {
     fn db(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
@@ -199,6 +201,15 @@ async fn chat(
     let o = options.unwrap_or_default();
     let thread = o.thread.clone();
     let active = o.active();
+    if active {
+        store
+            .db()?
+            .execute(
+                "INSERT OR REPLACE INTO paused(thread,run,provider,model,folder) VALUES(?,?,?,?,?)",
+                params![thread, id, provider, model, o.folder],
+            )
+            .map_err(|_| "storage")?;
+    }
     let mut p = p;
     if plain {
         p.stream = false;
@@ -230,6 +241,18 @@ async fn chat(
             )
             .map_err(|_| "storage")?;
     }
+    if active
+        && (result.is_ok()
+            || matches!(
+                result.as_ref().err().map(|v| v.as_str()),
+                Some("denied" | "stopped" | "blocked")
+            ))
+    {
+        store
+            .db()?
+            .execute("DELETE FROM paused WHERE run=?", [&id])
+            .map_err(|_| "storage")?;
+    }
     store.runs.lock().map_err(|_| "storage")?.remove(&id);
     result
 }
@@ -259,6 +282,12 @@ fn main() {
             stop,
             files::inspect,
             files::dropped,
+            changes::change,
+            changes::permissions,
+            changes::recover,
+            changes::export_json,
+            changes::relocate,
+            request_preview,
             title_request,
             agent::decide,
             agent::journal,
@@ -317,4 +346,37 @@ async fn title_request(
     reply.accept(&network::bounded_json(response).await?)?;
     let v = reply.snapshot();
     Ok(json!({"text":v["text"],"usage":v["usage"]}))
+}
+
+#[tauri::command]
+fn request_preview(
+    store: State<Store>,
+    provider: String,
+    model: String,
+    history: Vec<Msg>,
+    mut prompt: String,
+    options: agent::Options,
+) -> Result<Value> {
+    let (p, _) = store.read(&provider)?;
+    if !options.rules.is_empty() {
+        let dir = files::root(&options.folder)?;
+        let data = files::read(&dir, "AGENTS.md", 32768)?;
+        if files::hash(&data) != options.rules {
+            return Err("conflict".into());
+        }
+        prompt.push_str("\n[AGENTS.md]\n");
+        prompt.push_str(&String::from_utf8(data).map_err(|_| "format")?);
+    }
+    let mut v = network::payload(&p, model, history, prompt, p.stream)?;
+    if options.active() {
+        v["tools"] = json!(agent::definitions(&options, &p.protocol));
+        if p.protocol == "responses" {
+            v["include"] = json!(["reasoning.encrypted_content"]);
+            if options.search == "native" {
+                v["max_tool_calls"] = json!(options.budget.clamp(1, 10))
+            }
+        }
+    }
+    config::redact(&mut v);
+    Ok(v)
 }

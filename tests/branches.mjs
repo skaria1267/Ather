@@ -67,6 +67,10 @@ try {
             return a.mode === "list"
               ? [{ name: "01.csv", dir: false, size: 30 }]
               : "sales";
+          case "recover":
+            return null;
+          case "permissions":
+            return [];
           case "journal":
             return [];
           case "decide":

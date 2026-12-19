@@ -1,3 +1,11 @@
+import {
+  Undo,
+  Charges,
+  Grants,
+  Export,
+  trimHistory,
+  diagnostics,
+} from "./controls";
 import React, { useState, useEffect } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Data, Thread, Provider, invoke, errorText, uuid } from "./lib";
@@ -12,6 +20,7 @@ export type Approval = {
   folder: string;
 };
 type FileInfo = {
+  original?: string;
   path: string;
   hash: string;
   size: number;
@@ -21,6 +30,7 @@ type FileInfo = {
   preview?: string[][];
 };
 export type Log = {
+  change?: number;
   kind: string;
   time: number;
   run: string;
@@ -46,6 +56,9 @@ export type Block = {
   workspace: boolean;
 };
 export type Prefs = {
+  domains?: string;
+  maxCost?: number;
+  searchCost?: number;
   shell?: boolean;
   office?: boolean;
   browser?: string;
@@ -105,6 +118,16 @@ export function options(d: Data, c: Thread) {
     timeout: x.timeout || 120,
     wait: x.wait || 8,
     rules: c.rules || "",
+    domains: (x.domains || "")
+      .toLowerCase()
+      .split(/[,，\s]+/)
+      .filter(Boolean),
+    exclusions: (c.exclusions || "")
+      .split(/[,，\n]+/)
+      .map((v) => v.trim())
+      .filter(Boolean),
+    max_cost: x.maxCost || 0,
+    search_cost: x.searchCost || 0,
   };
 }
 export function ApprovalCard({
@@ -116,7 +139,8 @@ export function ApprovalCard({
   t: T;
   fail: (e: unknown) => void;
 }) {
-  const [busy, set] = useState(false);
+  const [busy, set] = useState(false),
+    [remember, always] = useState(false);
   const labels: Record<string, string> = {
     read: t(
       "读取并发送以下文件内容",
@@ -169,7 +193,7 @@ export function ApprovalCard({
       return;
     set(true);
     try {
-      await invoke("decide", { ticket: ask.ticket, allow });
+      await invoke("decide", { ticket: ask.ticket, allow, remember });
     } catch (e) {
       fail(e);
       set(false);
@@ -185,14 +209,39 @@ export function ApprovalCard({
         <br />
         {ask.folder}
       </small>
-      <pre>{JSON.stringify(ask.detail, null, 2)}</pre>
+      <pre>
+        {ask.action === "command"
+          ? String((ask.detail as any).command) +
+            "\n\n" +
+            (ask.detail as any).program +
+            " · " +
+            (ask.detail as any).timeout +
+            " s"
+          : JSON.stringify(ask.detail, null, 2)}
+      </pre>
+      {ask.action === "read" && (
+        <label>
+          <input
+            type="checkbox"
+            checked={remember}
+            onChange={(e) => always(e.target.checked)}
+          />
+          {t(
+            "本项目记住以上文件和供应商，文件变化后失效",
+            "此專案記住上述檔案與供應商，檔案變更後失效",
+            "Remember these files and provider until files change",
+          )}
+        </label>
+      )}
       <div className="row">
         <small>
-          {t(
-            "仅限当前任务和上述范围",
-            "僅限目前工作和上述範圍",
-            "Only this task and scope",
-          )}
+          {remember
+            ? t("项目授权", "專案授權", "Project permission")
+            : t(
+                "仅限当前任务和上述范围",
+                "僅限目前工作和上述範圍",
+                "Only this task and scope",
+              )}
         </small>
         <div className="grow" />
         <button disabled={busy} onClick={() => answer(false)}>
@@ -218,7 +267,8 @@ function FileCard({
   t: T;
   fail: (e: unknown) => void;
 }) {
-  const f = e.file!;
+  const [path, onPath] = useState(e.file!.path);
+  const f = { ...e.file!, path };
   const [text, view] = useState("");
   async function action(a: string) {
     try {
@@ -288,6 +338,7 @@ function FileCard({
           <button onClick={preview}>{t("预览", "預覽", "Preview")}</button>
         )}
       </div>
+      <Undo e={e} t={t} fail={fail} onPath={onPath} />
       {text && <pre>{text}</pre>}
     </div>
   );
@@ -411,6 +462,18 @@ export function Panel({
             </button>
           </div>
           <small>{path || c.folder}</small>
+          <Grants folder={c.folder} t={t} fail={fail} enabled={!busy} />
+          <input
+            className="ruleInput"
+            disabled={busy}
+            placeholder={t(
+              "排除名称，逗号分隔",
+              "排除名稱，逗號分隔",
+              "Excluded names, comma-separated",
+            )}
+            value={c.exclusions || ""}
+            onChange={(e) => patch({ exclusions: e.target.value })}
+          />
           <div className="tree">
             {path && (
               <button
@@ -461,6 +524,13 @@ export function Panel({
           )}
         </>
       )}
+      <Charges c={c} t={t} />
+      <Export
+        name="Aether-activity"
+        t={t}
+        fail={fail}
+        data={c.messages.filter((m) => m.role === "assistant").map(diagnostics)}
+      />
       {!!logs.length && (
         <details>
           <summary>
@@ -572,6 +642,26 @@ export function Preferences({
     set({ blocks: v });
   };
   const preview = assemble(d, c);
+  const [body, display] = useState<string>("");
+  const payload = async () => {
+    try {
+      const history = trimHistory(
+        c,
+        [...c.messages, { role: "user", text: c.draft, image: c.image }],
+        ps.find((p) => p.id === c.provider),
+      ).history;
+      const v = await invoke("request_preview", {
+        provider: c.provider,
+        model: c.model,
+        history,
+        prompt: preview,
+        options: options(d, c),
+      });
+      display(JSON.stringify(v, null, 2));
+    } catch (e) {
+      fail(e);
+    }
+  };
   const opt = (label: string, key: "office" | "shell") => (
     <label className="row">
       <input
@@ -772,6 +862,15 @@ export function Preferences({
           </p>
         )}
         <pre>{preview}</pre>
+        <button disabled={!c.provider} onClick={payload}>
+          {t(
+            "生成当前请求预览",
+            "產生目前請求預覽",
+            "Build current request preview",
+          )}
+        </button>
+        {body && <pre>{body}</pre>}
+        <Export name="Aether-prompts" data={{ blocks }} t={t} fail={fail} />
       </details>
       <details className="pref">
         <summary>
@@ -840,7 +939,45 @@ export function Preferences({
             onChange={(e) => set({ endpoint: e.target.value })}
           />
         </label>
+        <label>
+          {t(
+            "检索来源域名，留空不限",
+            "搜尋來源網域，留空不限",
+            "Allowed source domains, blank for all",
+          )}
+          <input
+            placeholder="example.org,example.net"
+            value={x.domains || ""}
+            onChange={(e) => set({ domains: e.target.value })}
+          />
+        </label>
         <div className="limits">
+          <label>
+            {t("每次搜索估价 USD", "搜尋單價 USD", "USD per search")}
+            <input
+              type="number"
+              min="0"
+              step=".001"
+              value={x.searchCost || 0}
+              onChange={(e) =>
+                set({ searchCost: Math.max(0, +e.target.value) })
+              }
+            />
+          </label>
+          <label>
+            {t(
+              "任务搜索预算 USD，0 关闭",
+              "工作搜尋預算 USD，0 關閉",
+              "Search budget USD, 0 off",
+            )}
+            <input
+              type="number"
+              min="0"
+              step=".01"
+              value={x.maxCost || 0}
+              onChange={(e) => set({ maxCost: Math.max(0, +e.target.value) })}
+            />
+          </label>
           {number(t("任务轮数", "工作輪數", "Task rounds"), "rounds", 12, 20)}
           {number(
             t("网页调用次数", "網頁呼叫次數", "Local web calls"),

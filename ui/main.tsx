@@ -1,3 +1,4 @@
+import { bill, trimHistory, diagnostics, Export, Recovery } from "./controls";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   ApprovalCard,
@@ -101,7 +102,12 @@ function App() {
   const lang = d.lang,
     t = L(lang),
     c = d.threads.find((x) => x.id === d.current),
-    p = ps.find((x) => x.id === c?.provider && x.models.includes(c.model));
+    p = ps.find(
+      (x) =>
+        x.id === c?.provider &&
+        x.models.includes(c.model) &&
+        !x.extra?.disabled?.includes(c.model),
+    );
   latest.current = { current: c, lang };
   const variants = d.threads.filter((x) => x.group === c?.group && !x.trash),
     index = variants.findIndex((x) => x.id === c?.id);
@@ -413,6 +419,7 @@ function App() {
     plain = false,
     asBranch = false,
     keepDraft = false,
+    recovery = false,
   ) {
     if (sending.current || !p) return;
     if (base.search === "native" && p.protocol === "chat") {
@@ -444,6 +451,33 @@ function App() {
       )
     )
       return;
+    const plan = trimHistory(base, history, p);
+    if (
+      plan.cut &&
+      !confirm(
+        t(
+          "历史较长，将用本地摘录替换较早消息，原文保留。条数",
+          "歷史較長，將使用本機摘錄替代早期訊息，保留原文。筆數",
+          "Replace older messages with local excerpts for this request only? Count",
+        ) +
+          " " +
+          plan.cut,
+      )
+    )
+      return;
+    const caps = p.extra?.caps?.[base.model];
+    if (
+      ((plan.history.some((m) => m.image) && caps?.image === "no") ||
+        (base.folder && caps?.tools === "no")) &&
+      !confirm(
+        t(
+          "模型能力可能不兼容，仍然发送？",
+          "模型能力可能不相容，仍傳送？",
+          "Model capabilities may not match. Send anyway?",
+        ),
+      )
+    )
+      return;
     sending.current = true;
     follow.current = true;
     const thread = asBranch ? branch(base, history.length) : base;
@@ -471,6 +505,19 @@ function App() {
       model: x.model,
       source: p.name,
       provider: p.id,
+      protocol: p.protocol,
+      cut: plan.cut,
+      outline: plan.outline,
+      imageInfo: plan.history
+        .filter((m) => m.image)
+        .map(
+          (m) =>
+            m.image.split(";")[0] +
+            " " +
+            Math.floor(m.image.length * 0.75) +
+            " B",
+        )
+        .join(", "),
     };
     running({ id, thread: x.id, msg });
     channel.onmessage = (v) => {
@@ -483,15 +530,13 @@ function App() {
         id,
         provider: p.id,
         model: x.model,
-        history: history
-          .filter((m) => !m.error && (m.text || m.image))
-          .map((m) => ({ role: m.role, text: m.text, image: m.image || "" })),
-        options: taskOptions(d, x),
+        history: plan.history,
+        options: { ...taskOptions(d, x), recovery },
         prompt: assemble(d, x),
         plain,
         channel,
       });
-      msg = { ...msg, ...result };
+      msg = { ...msg, ...result, cost: bill(p, result.usage) };
       if (!asBranch) void nameChat(x, first);
     } catch (e) {
       msg = { ...msg, error: String(e) };
@@ -909,6 +954,23 @@ function App() {
                 </div>
               )}
               <div className="column">
+                <Recovery
+                  key={c.id}
+                  c={c}
+                  busy={!!run}
+                  fail={fail}
+                  t={t}
+                  resume={(text) =>
+                    send(
+                      c,
+                      [...c.messages, { role: "user", text }],
+                      false,
+                      false,
+                      true,
+                      true,
+                    )
+                  }
+                />
                 {messages.map((m, i) => {
                   const user = m.role === "user",
                     live = currentRun && i === messages.length - 1;
@@ -931,7 +993,13 @@ function App() {
                               "服务端返回的思考内容",
                               "服務端提供的思考內容",
                               "Provider reasoning or summary",
-                            )}
+                            )}{" "}
+                            {m.thoughtMs != null
+                              ? Math.round(m.thoughtMs / 100) / 10 + " s"
+                              : ""}{" "}
+                            {m.usage?.reasoning_tokens != null
+                              ? m.usage.reasoning_tokens + " tokens"
+                              : ""}
                           </summary>
                           <pre>
                             {m.thought}
@@ -943,6 +1011,15 @@ function App() {
                                 )
                               : ""}
                           </pre>
+                        </details>
+                      )}
+                      {!!m.cut && (
+                        <details>
+                          <summary>
+                            {t("上下文摘录", "上下文摘錄", "Context excerpts")}{" "}
+                            · {m.cut}
+                          </summary>
+                          <pre>{m.outline}</pre>
                         </details>
                       )}
                       {user ? (
@@ -989,6 +1066,24 @@ function App() {
                             )}
                           </button>
                         </div>
+                      )}
+                      {!user && !live && (
+                        <details className="diagline">
+                          <summary>
+                            {t(
+                              "诊断与用量",
+                              "診斷與用量",
+                              "Diagnostics and usage",
+                            )}{" "}
+                            {m.cost != null ? " · $" + m.cost.toFixed(6) : ""}
+                          </summary>
+                          <Export
+                            data={diagnostics(m)}
+                            name="Aether-diagnostics"
+                            fail={fail}
+                            t={t}
+                          />
+                        </details>
                       )}
                       {!live && (
                         <div className="actions">
@@ -1382,6 +1477,12 @@ function App() {
                         {a.name} · {protocols[a.protocol]}
                       </h3>
                       {a.models
+                        .filter((m) => !a.extra?.disabled?.includes(m))
+                        .sort(
+                          (l, r) =>
+                            Number(!!a.extra?.favorites?.includes(r)) -
+                            Number(!!a.extra?.favorites?.includes(l)),
+                        )
                         .filter((m) =>
                           (m + a.name)
                             .toLowerCase()
@@ -1394,6 +1495,9 @@ function App() {
                             disabled={!!run}
                             onClick={() => switchTo(a, m)}
                           >
+                            {a.extra?.favorites?.includes(m) && (
+                              <Icon name="Star" />
+                            )}
                             {m}
                             {p?.id === a.id && m === c.model && (
                               <Icon name="Check" />

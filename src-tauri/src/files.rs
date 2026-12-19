@@ -44,6 +44,28 @@ fn valid(s: &str) -> bool {
             .iter()
             .any(|k| name.contains(k))
 }
+// Parent handles with no delete sharing prevent directory swaps during access.
+pub fn pin(dir: &Path) -> Result<Vec<fs::File>> {
+    let mut guards = vec![];
+    for path in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        if path.parent().is_none() {
+            continue;
+        }
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .access_mode(0x80)
+            .share_mode(3)
+            .custom_flags(0x02000000 | 0x00200000)
+            .open(path)
+            .map_err(|_| "blocked")?;
+        let m = f.metadata().map_err(|_| "blocked")?;
+        if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
+            return Err("blocked".into());
+        }
+        guards.push(f);
+    }
+    Ok(guards)
+}
 fn clean(path: &Path) -> Result<fs::Metadata> {
     let m = path.symlink_metadata().map_err(|_| "missing")?;
     if m.file_attributes() & 0x400 != 0 {
@@ -89,6 +111,7 @@ pub fn inside(dir: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 pub fn list(dir: &Path, name: &str) -> Result<Value> {
+    let _locks = pin(&inside(dir, name)?)?;
     let mut rows = vec![];
     for e in fs::read_dir(inside(dir, name)?)
         .map_err(|_| "missing")?
@@ -113,11 +136,21 @@ pub fn list(dir: &Path, name: &str) -> Result<Value> {
 }
 pub fn read(dir: &Path, name: &str, limit: u64) -> Result<Vec<u8>> {
     let path = inside(dir, name)?;
+    let _locks = pin(path.parent().ok_or("blocked")?)?;
     let f = fs::OpenOptions::new()
         .read(true)
         .custom_flags(0x00200000)
         .open(&path)
         .map_err(|_| "missing")?;
+    use std::os::windows::io::AsRawHandle;
+    unsafe {
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        if GetFileInformationByHandle(f.as_raw_handle(), &mut info) == 0 || info.nNumberOfLinks > 1
+        {
+            return Err("blocked".into());
+        }
+    }
     let m = f.metadata().map_err(|_| "missing")?;
     if !m.is_file() || m.file_attributes() & 0x400 != 0 || m.len() > limit {
         return Err("size".into());
@@ -165,7 +198,9 @@ pub fn write(dir: &Path, name: &str, bytes: &[u8], check: &str) -> Result<Value>
     {
         return Err("blocked".into());
     }
+    let _parent = pin(dir)?;
     let out = output_path(dir)?;
+    let _out = pin(&out)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&out).map_err(|_| "storage")?;
     tmp.write_all(bytes)
         .and_then(|_| tmp.as_file().sync_all())
@@ -218,6 +253,7 @@ pub fn artifact(
         return Err("blocked".into());
     }
     let dir = root(&folder)?;
+    let _locks = pin(&dir.join("outputs"))?;
     let file = inside(&dir, &path)?;
     let bytes = read(&dir, &path, 32 * 1024 * 1024)?;
     if hash(&bytes) != digest {
