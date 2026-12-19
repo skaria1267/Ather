@@ -189,6 +189,7 @@ export function Recovery({
   resume: (s: string) => void;
 }) {
   const [r, set] = useState<{
+    uncertain?: string;
     model: string;
     provider: string;
     folder: string;
@@ -197,7 +198,7 @@ export function Recovery({
   useEffect(() => {
     let active = true;
     set(null);
-    if (!busy && c.folder)
+    if (!busy)
       invoke<NonNullable<typeof r>>("recover", { thread: c.id, dismiss: false })
         .then((x) => {
           if (active) set(x);
@@ -226,6 +227,16 @@ export function Recovery({
         )}
       </b>
       <div>
+        {r.uncertain && (
+          <p className="danger">
+            {t(
+              "上次表单可能已提交，请先在网站核实。结束任务后才能重新发送。",
+              "上次表單可能已提交，請先在網站核實。結束工作後才能重新傳送。",
+              "The form may have been submitted. Verify on the site before ending this task or retrying.",
+            )}{" "}
+            {r.uncertain}
+          </p>
+        )}
         {r.files.map((f) => (
           <small key={f.path}>
             {f.path} ·{" "}
@@ -237,6 +248,7 @@ export function Recovery({
       </div>
       <button
         disabled={
+          !!r.uncertain ||
           r.provider !== c.provider ||
           r.model !== c.model ||
           c.folder !== r.folder

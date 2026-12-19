@@ -3,6 +3,7 @@ export { invoke, Channel };
 export type Provider = {
   missingKey?: boolean;
   extra?: {
+    modelsPath?: string;
     headers?: string;
     proxy?: string;
     body?: string;
@@ -59,6 +60,7 @@ export type Message = {
   ms?: number;
 };
 export type Thread = {
+  effort?: string;
   owned?: boolean;
   preset?: string;
   switchNote?: string;

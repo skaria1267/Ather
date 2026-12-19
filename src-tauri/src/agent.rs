@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 #[derive(Default, Deserialize, Clone)]
 #[serde(default)]
 pub struct Options {
+    pub effort: String,
     pub folder: String,
     pub thread: String,
     pub mode: String,
@@ -20,6 +21,7 @@ pub struct Options {
     pub office: bool,
     pub browser: String,
     pub forms: bool,
+    pub browser_path: String,
     pub rounds: usize,
     pub timeout: u64,
     pub budget: u32,
@@ -244,8 +246,7 @@ impl Run<'_> {
             {
                 return Err("blocked".into());
             }
-            let mut approval =
-                json!({"page":url,"destination":endpoint,"fields":fields,"method":"POST"});
+            let mut approval = json!({"page":url,"exe":self.o.browser_path,"destination":endpoint,"fields":fields,"method":"POST"});
             let mut data = json!({"endpoint":endpoint,"fields":fields});
             if !path.is_empty() {
                 if !path.starts_with("outputs/")
@@ -267,12 +268,29 @@ impl Run<'_> {
                 return Err("format".into());
             }
             self.ask("submit", approval).await?;
+            let origin = web::valid(endpoint)?.origin().ascii_serialization();
+            self.store
+                .db()?
+                .execute(
+                    "INSERT INTO submissions(thread,run,origin,started) VALUES(?,?,?,?)",
+                    rusqlite::params![self.o.thread, self.id, origin, time() as i64],
+                )
+                .map_err(|_| "uncertain")?;
             self.submitted = true;
             self.searches += 1;
             self.event(json!({"kind":"posting","origin":web::valid(endpoint)?.origin().ascii_serialization(),"path":path}))?;
-            let v = host::browse(dir, url, &self.o.browser, 2, "submit", "", Some(data))
-                .await
-                .map_err(|_| "uncertain")?;
+            let v = host::browse(
+                dir,
+                url,
+                &self.o.browser,
+                2,
+                "submit",
+                "",
+                Some(data),
+                &self.o.browser_path,
+            )
+            .await
+            .map_err(|_| "uncertain")?;
             if v["exit"] != 0 {
                 return Err("uncertain".into());
             }
@@ -281,6 +299,10 @@ impl Run<'_> {
                 .parse::<u16>()
                 .map_err(|_| "uncertain")?;
             self.event(json!({"kind":"posted","status":status}))?;
+            self.store
+                .db()?
+                .execute("DELETE FROM submissions WHERE run=?", [self.id])
+                .map_err(|_| "uncertain")?;
             self.record_file(&v["file"], false)?;
             return Ok(json!({"status":status,"success":(200..300).contains(&status)}));
         }
@@ -319,7 +341,7 @@ impl Run<'_> {
                 self.check_path("outputs")?;
                 self.ask(
                     "browser",
-                    json!({"url":url,"browser":self.o.browser,"seconds":if action=="takeover"{300}else{self.o.wait},"action":action,"selector":selector}),
+                    json!({"url":url,"browser":self.o.browser,"exe":self.o.browser_path,"seconds":if action=="takeover"{300}else{self.o.wait},"action":action,"selector":selector}),
                 )
                 .await?;
                 let v = host::browse(
@@ -330,6 +352,7 @@ impl Run<'_> {
                     action,
                     selector,
                     None,
+                    &self.o.browser_path,
                 )
                 .await?;
                 self.record_file(&v["file"], false)?;
@@ -398,6 +421,49 @@ impl Run<'_> {
                     out.push(json!({"path":n,"text":content}));
                 }
                 Ok(json!(out))
+            }
+            "deliver_file" if write => {
+                if !path.starts_with("outputs/") || path.matches('/').count() != 1 {
+                    return Err("blocked".into());
+                }
+                let data = files::read(&dir, path, 32 * 1024 * 1024)?;
+                if data.is_empty() {
+                    return Err("format".into());
+                }
+                let h = files::hash(&data);
+                if self.generated.get(path) == Some(&h) {
+                    return Ok(json!({"path":path,"hash":h,"existing":true}));
+                }
+                let ext = path.rsplit('.').next().unwrap_or("");
+                let checked = match ext {
+                    "xlsx" => {
+                        docs::grid(&data)?;
+                        "package"
+                    }
+                    "docx" | "pptx" => {
+                        super::preview::office_text(&data, ext)?;
+                        "package"
+                    }
+                    "txt" | "md" | "csv" => {
+                        std::str::from_utf8(&data).map_err(|_| "format")?;
+                        "hash"
+                    }
+                    "json" => {
+                        serde_json::from_slice::<Value>(&data).map_err(|_| "format")?;
+                        "hash"
+                    }
+                    "png" if data.starts_with(b"\x89PNG\r\n\x1a\n") => "hash",
+                    "pdf" if data.starts_with(b"%PDF-") => "pdf",
+                    _ => return Err("blocked".into()),
+                };
+                let file = json!({"path":path,"hash":h,"size":data.len(),"verified":checked});
+                self.ask("deliver", file.clone()).await?;
+                if files::hash(&files::read(&dir, path, 32 * 1024 * 1024)?) != h {
+                    return Err("conflict".into());
+                }
+                // This card references an existing file. It must not offer undo/delete.
+                self.event(json!({"kind":"artifact","file":file,"folder":self.o.folder}))?;
+                Ok(file)
             }
             "summarize_csv" if write => {
                 let names = paths()?;
@@ -553,6 +619,7 @@ pub(crate) fn definitions(o: &Options, p: &str) -> Vec<Value> {
             &["paths", "query"],
         );
         if o.mode == "auto" {
+            add("deliver_file","Attach an existing outputs/file to chat after metadata verification and user approval, including files created with PowerShell. Files from write_file and summarize_csv already get cards.",&["path"]);
             add("summarize_csv","Preferred for product sales. Locally sum a decimal column grouped by another column from UTF-8 CSV files, verify totals, write XLSX. paths is input list, path is output xlsx filename, group and amount are exact headers (产品 and 金额). No prior read needed.",&["paths","path","group","amount"]);
             add("write_file","Create a new file under outputs. path is filename. content is plain text for txt/md/csv/json/docx/html. For pptx separate slides by a line of three hyphens; title on first line of each. For xlsx pass a JSON string of rows of strings and numbers, headers first. Never overwrite.",&["path","content"]);
             add("edit_file","Replace a unique text fragment in a new copy. path is original relative text file, copy is an output filename.",&["path","old","new","copy"]);
@@ -820,6 +887,7 @@ pub async fn execute(
                         | "office_edit"
                         | "browser_action"
                         | "office_template"
+                        | "deliver_file"
                         | "browser_submit"
                 ) {
                     completed.values().find(|(x, _)| *x == signature)

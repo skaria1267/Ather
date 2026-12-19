@@ -226,6 +226,7 @@ function App() {
     const change = {
       provider: a.id,
       model,
+      effort: "",
       switchNote:
         (p?.name || "") + " / " + c.model + " → " + a.name + " / " + model,
       ...(c.provider !== a.id ? { rules: "", search: "" } : {}),
@@ -443,14 +444,37 @@ function App() {
       show("folder");
     }
   }
-  async function nameChat(x: Thread, first: Message) {
+  async function nameChat(x: Thread, first: Message, force = false) {
+    if (force && !first) return;
+    if (
+      force &&
+      x.source === "manual" &&
+      !confirm(
+        t(
+          "替换已手动设置的标题？",
+          "替換手動設定的標題？",
+          "Replace your custom title?",
+        ),
+      )
+    )
+      return;
+    if (
+      force &&
+      (!d.prefs?.naming || x.folder || first.fileText || !first.text.trim())
+    ) {
+      patch(x.id, {
+        title: autoTitle(first.text) || t("图片", "圖片", "Image"),
+        source: "auto",
+      });
+      return;
+    }
     if (
       !d.prefs?.naming ||
       x.folder ||
       first.fileText ||
-      x.source === "manual" ||
+      (!force && x.source === "manual") ||
       !first.text.trim() ||
-      x.messages.length !== 1
+      (!force && x.messages.length !== 1)
     )
       return;
     try {
@@ -496,7 +520,8 @@ function App() {
         set((d) => ({
           ...d,
           threads: d.threads.map((a) =>
-            a.id === x.id && a.source !== "manual"
+            a.id === x.id &&
+            (a.source !== "manual" || (force && a.title === x.title))
               ? { ...a, title: name, source: "auto", namingUsage: result.usage }
               : a,
           ),
@@ -697,7 +722,13 @@ function App() {
       msg = { ...msg, ...result, cost: bill(p, result.usage) };
       if (!asBranch) void nameChat(x, first);
     } catch (e) {
-      msg = { ...msg, error: String(e) };
+      const err = String(e);
+      const status = err.match(/^HTTP (\d+)/);
+      msg = {
+        ...msg,
+        error: err,
+        status: status ? Number(status[1]) : msg.status,
+      };
     } finally {
       patch(x.id, {
         messages: [
@@ -918,6 +949,16 @@ function App() {
             >
               <Icon name="FilePenLine" />
               {t("重命名", "重新命名", "Rename")}
+            </button>
+            <button
+              disabled={!x.messages.length || !!run}
+              onClick={() => {
+                options("");
+                void nameChat(x, x.messages[0], true);
+              }}
+            >
+              <Icon name="RefreshCw" />
+              {t("自动命名", "自動命名", "Auto-title")}
             </button>
             <button
               onClick={() => {
@@ -1328,6 +1369,27 @@ function App() {
                         <div className="diagnostic" role="alert">
                           <Icon name="AlertTriangle" />
                           {errorText(m.error, lang)}
+                          {m.error === "empty" && m.thought && (
+                            <small>
+                              {t(
+                                "只收到思考内容，未收到正文",
+                                "只收到思考內容，未收到正文",
+                                "Reasoning only, without message text",
+                              )}
+                            </small>
+                          )}
+                          {m.status === 401 && (
+                            <button onClick={settingsPage}>{settings}</button>
+                          )}
+                          {m.error !== "uncertain" && (
+                            <button disabled={!!run} onClick={() => picker(i)}>
+                              {t(
+                                "换模型重试",
+                                "換模型重試",
+                                "Retry with another model",
+                              )}
+                            </button>
+                          )}
                           <small>
                             {m.events ?? 0} {t("个事件", "個事件", "events")}
                           </small>
@@ -1560,6 +1622,25 @@ function App() {
                     </option>
                     <option value="searx">SearXNG</option>
                   </select>
+                  {p?.extra?.caps?.[c.model]?.thinking === "yes" && (
+                    <select
+                      className="web-choice"
+                      disabled={!!run}
+                      value={c.effort || ""}
+                      aria-label={t("思考强度", "思考強度", "Reasoning effort")}
+                      onChange={(e) => patch(c.id, { effort: e.target.value })}
+                    >
+                      <option value="">
+                        {t("思考自动", "思考自動", "Auto reasoning")}
+                      </option>
+                      <option value="off">
+                        {t("思考关", "思考關", "Off")}
+                      </option>
+                      <option value="low">{t("低", "低", "Low")}</option>
+                      <option value="medium">{t("中", "中", "Medium")}</option>
+                      <option value="high">{t("高", "高", "High")}</option>
+                    </select>
+                  )}
                   {c.folder && (
                     <select
                       className="web-choice"

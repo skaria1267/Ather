@@ -117,6 +117,47 @@ pub fn apply(p: &Provider, body: &mut Value) -> Result<()> {
     }
     Ok(())
 }
+pub fn effort(p: &mut Provider, model: &str, choice: &str) -> Result<()> {
+    if choice.is_empty() || p.extra["caps"][model]["thinking"] != "yes" {
+        return Ok(());
+    }
+    if !matches!(choice, "off" | "low" | "medium" | "high") {
+        return Err("config".into());
+    }
+    let mut body = object(&p.extra["body"])?;
+    let value = if choice == "off" { "none" } else { choice };
+    match p.protocol.as_str() {
+        "claude" => {
+            let budget = match choice {
+                "low" => 1024,
+                "medium" => 4096,
+                "high" => 8192,
+                _ => 0,
+            };
+            body["thinking"] = if budget == 0 {
+                json!({"type":"disabled"})
+            } else {
+                json!({"type":"enabled","budget_tokens":budget})
+            };
+            if budget > 0 {
+                let max = body["max_tokens"].as_i64().unwrap_or(4096);
+                body["max_tokens"] = json!(max.max(budget + 2048));
+                for k in ["temperature", "top_p", "top_k"] {
+                    body.as_object_mut().unwrap().remove(k);
+                }
+            }
+        }
+        "responses" => {
+            if !body["reasoning"].is_object() {
+                body["reasoning"] = json!({})
+            }
+            body["reasoning"]["effort"] = json!(value)
+        }
+        _ => body["reasoning_effort"] = json!(value),
+    }
+    p.extra["body"] = json!(body.to_string());
+    Ok(())
+}
 pub fn parse_think(v: &mut Value, parse: bool) {
     if !parse {
         return;

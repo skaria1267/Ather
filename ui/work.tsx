@@ -8,7 +8,7 @@ import {
   diagnostics,
 } from "./controls";
 import React, { useState, useEffect } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { Data, Thread, Provider, invoke, errorText, uuid } from "./lib";
 import { Icon, L } from "./base";
 type T = ReturnType<typeof L>;
@@ -64,6 +64,7 @@ export type Prefs = {
   shell?: boolean;
   office?: boolean;
   browser?: string;
+  browserPaths?: Record<string, string>;
   wait?: number;
   endpoint?: string;
   rounds?: number;
@@ -110,12 +111,14 @@ export function options(d: Data, c: Thread) {
   const x = d.prefs || {};
   return {
     thread: c.id,
+    effort: c.effort || "",
     folder: c.folder || "",
     mode: c.mode || "auto",
     search: c.search || "",
     shell: !!x.shell,
     office: !!x.office,
     browser: x.browser || "",
+    browser_path: x.browserPaths?.[x.browser || ""] || "",
     forms: !!x.forms,
     endpoint: x.endpoint || "",
     rounds: x.rounds || 12,
@@ -176,6 +179,11 @@ export function ApprovalCard({
       "向第三方提交以下表单，可能产生不可撤销的外部操作。只授权一次，不附带浏览器登录信息。",
       "向第三方提交下列表單，可能產生無法復原的外部操作。僅授權一次，不含瀏覽器登入資訊。",
       "Submit this public form once, without browser credentials. External effects may be irreversible.",
+    ),
+    deliver: t(
+      "仅关联现有文件并发送文件名、大小及哈希，不发送正文。",
+      "僅關聯現有檔案並傳送檔名、大小及雜湊，不傳送正文。",
+      "Attach an existing file and share name, size and hash only.",
     ),
     template: t(
       "仅允许你信任的本地模板。将在 Office 打开临时副本并生成修订版。",
@@ -703,6 +711,8 @@ export function Preferences({
     set = (v: Prefs) => update({ prefs: { ...x, ...v } });
   const blocks = x.blocks || [],
     versions = x.versions || [];
+  const [status, report] = useState<Record<string, string>>({}),
+    [checking, check] = useState("");
   const [apps, installed] = useState<Record<string, string | null>>({});
   const change = (i: number, v: Partial<Block>) =>
     set({ blocks: blocks.map((b, n) => (i === n ? { ...b, ...v } : b)) });
@@ -1159,11 +1169,132 @@ export function Preferences({
         <button onClick={async () => installed(await invoke("scan_apps"))}>
           {t("扫描常用安装路径", "掃描常用安裝路徑", "Scan common locations")}
         </button>
-        {Object.entries(apps).map(([a, v]) => (
-          <small key={a}>
-            {a} · {v || t("未找到", "找不到", "Not found")}
-          </small>
-        ))}
+        {Object.entries(apps).map(([a, v]) => {
+          const channel =
+            a === "Chrome" ? "chrome" : a === "Edge" ? "msedge" : "";
+          const manual = x.browserPaths?.[channel] || "";
+          const selectPath = (file: string) => {
+            set({ browserPaths: { ...x.browserPaths, [channel]: file } });
+            report({ ...status, [a]: "" });
+          };
+          return (
+            <div key={a} className="jobcard">
+              <b>{a}</b>
+              <small>
+                {manual ||
+                  v ||
+                  t(
+                    "未找到默认路径",
+                    "找不到預設路徑",
+                    "Default path not found",
+                  )}
+              </small>
+              {a !== "Playwright" && (
+                <div className="row wrap">
+                  {channel && (
+                    <button
+                      disabled={!!checking}
+                      onClick={async () => {
+                        try {
+                          const file = await open({
+                            multiple: false,
+                            filters: [{ name: a, extensions: ["exe"] }],
+                          });
+                          if (
+                            file &&
+                            confirm(
+                              t(
+                                "只选择你信任的浏览器程序。确认使用",
+                                "請只選擇信任的瀏覽器程式。確認使用",
+                                "Use this trusted browser executable?",
+                              ) +
+                                "\n" +
+                                file,
+                            )
+                          )
+                            selectPath(file);
+                        } catch (e) {
+                          fail(e);
+                        }
+                      }}
+                    >
+                      {t("指定程序", "指定程式", "Choose executable")}
+                    </button>
+                  )}
+                  {manual && (
+                    <button
+                      disabled={!!checking}
+                      onClick={() => selectPath("")}
+                    >
+                      {t("清除路径", "清除路徑", "Clear path")}
+                    </button>
+                  )}
+                  <button
+                    disabled={!!checking}
+                    onClick={async () => {
+                      if (
+                        !confirm(
+                          t(
+                            "将启动本地程序检查自动化能力，Office 使用系统注册版本。继续？",
+                            "將啟動本機程式檢查自動化能力，Office 使用系統註冊版本。繼續？",
+                            "Launch locally to check automation? Office uses the registered application.",
+                          ) +
+                            "\n" +
+                            (manual || v || a),
+                        )
+                      )
+                        return;
+                      check(a);
+                      try {
+                        const r = await invoke<{ version: string }>(
+                          "app_status",
+                          { name: a, manual },
+                        );
+                        report({
+                          ...status,
+                          [a]:
+                            t(
+                              "已启动，可自动化",
+                              "已啟動，可自動化",
+                              "Launch and automation confirmed",
+                            ) +
+                            " · " +
+                            r.version,
+                        });
+                      } catch (e) {
+                        report({
+                          ...status,
+                          [a]:
+                            t(
+                              "未验证，请检查组件及应用占用情况",
+                              "未驗證，請檢查元件和程式使用狀態",
+                              "Unverified. Check components and open windows.",
+                            ) +
+                            " · " +
+                            errorText(String(e), d.lang),
+                        });
+                      } finally {
+                        check("");
+                      }
+                    }}
+                  >
+                    {checking === a
+                      ? t("检查中", "檢查中", "Checking")
+                      : t("检查联动", "檢查整合", "Check integration")}
+                  </button>
+                  <small>
+                    {status[a] ||
+                      t(
+                        "启动和自动化能力未知",
+                        "啟動與自動化能力未知",
+                        "Launch and automation unknown",
+                      )}
+                  </small>
+                </div>
+              )}
+            </div>
+          );
+        })}
         {opt(
           t(
             "宿主机 PowerShell，逐条确认",

@@ -20,8 +20,39 @@ for (const [a, n] of [
 async function run() {
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
-  const { url, channel, wait, shot, action, selector, download, submission } =
-    JSON.parse(input);
+  const {
+    url,
+    channel,
+    wait,
+    shot,
+    action,
+    selector,
+    download,
+    submission,
+    exe,
+    profile,
+  } = JSON.parse(input);
+  const launch = exe ? { executablePath: exe } : { channel };
+  if (action === "availability") {
+    const instance = await chromium.launchPersistentContext(profile, {
+      ...launch,
+      headless: false,
+      chromiumSandbox: true,
+      offline: true,
+      serviceWorkers: "block",
+      args: ["--disable-background-networking"],
+    });
+    try {
+      const page = instance.pages()[0] || (await instance.newPage());
+      await page.setContent("<title>Aether</title><main>Aether</main>");
+      if ((await page.locator("main").innerText()) !== "Aether")
+        throw Error("Control unavailable");
+      console.log(instance.browser()?.version() || channel);
+    } finally {
+      await instance.close();
+    }
+    return;
+  }
   const target = new URL(url);
   const answers = await dns.lookup(target.hostname, { family: 4, all: true });
   if (
@@ -41,7 +72,7 @@ async function run() {
       channel,
     ),
     {
-      channel,
+      ...launch,
       headless: false,
       chromiumSandbox: true,
       serviceWorkers: "block",
@@ -80,15 +111,13 @@ async function run() {
       )
         throw Error("Blocked endpoint");
       const keys = Object.keys(submission.fields);
-      const forms = await page
-        .locator("form")
-        .evaluateAll((nodes) =>
-          nodes.map((f) => ({
-            action: f.action,
-            method: f.method,
-            inputs: Array.from(f.elements, (e) => [e.name, e.type]),
-          })),
-        );
+      const forms = await page.locator("form").evaluateAll((nodes) =>
+        nodes.map((f) => ({
+          action: f.action,
+          method: f.method,
+          inputs: Array.from(f.elements, (e) => [e.name, e.type]),
+        })),
+      );
       const matches = forms.filter(
         (f) =>
           f.method === "post" &&

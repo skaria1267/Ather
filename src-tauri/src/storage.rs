@@ -6,6 +6,7 @@ use tauri::Manager;
 pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS images(hash TEXT PRIMARY KEY, url TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS submissions(thread TEXT PRIMARY KEY,run TEXT NOT NULL,origin TEXT NOT NULL,started INTEGER NOT NULL);
  CREATE TEMP TABLE IF NOT EXISTS live_images(hash TEXT PRIMARY KEY);
  CREATE TEMP TABLE IF NOT EXISTS live_changes(id INTEGER PRIMARY KEY);",
     )

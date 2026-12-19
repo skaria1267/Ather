@@ -208,11 +208,13 @@ pub async fn browse(
     action: &str,
     selector: &str,
     submission: Option<Value>,
+    manual: &str,
 ) -> Result<Value> {
     if (action == "submit") != submission.is_some() {
         return Err("blocked".into());
     }
     let u = super::web::valid(url)?;
+    let exe = browser_path(channel, manual)?;
     if !matches!(channel, "msedge" | "chrome") {
         return Err("blocked".into());
     }
@@ -238,7 +240,7 @@ pub async fn browse(
     let mut result = process(
         base,
         cmd,
-        json!({"channel":channel,"url":u.as_str(),"wait":wait.min(60),"shot":shot,"action":action,"selector":selector,"download":download,"submission":submission}).to_string(),
+        json!({"exe":exe,"channel":channel,"url":u.as_str(),"wait":wait.min(60),"shot":shot,"action":action,"selector":selector,"download":download,"submission":submission}).to_string(),
         if action=="takeover"{300}else{110},
     )
     .await?;
@@ -363,4 +365,87 @@ async fn shell_smoke() {
     }
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!tmp.path().join("late").exists());
+}
+
+fn browser_path(channel: &str, manual: &str) -> Result<Option<PathBuf>> {
+    if manual.is_empty() {
+        return Ok(None);
+    }
+    let file = PathBuf::from(manual);
+    let name = match channel {
+        "chrome" => "chrome.exe",
+        "msedge" => "msedge.exe",
+        _ => return Err("blocked".into()),
+    };
+    if !file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    {
+        return Err("blocked".into());
+    }
+    files::root(file.parent().and_then(|p| p.to_str()).ok_or("blocked")?)?;
+    use std::os::windows::fs::MetadataExt;
+    let info = file.symlink_metadata().map_err(|_| "missing")?;
+    if !info.is_file() || info.file_attributes() & 0x400 != 0 {
+        return Err("blocked".into());
+    }
+    Ok(Some(file))
+}
+#[tauri::command]
+pub async fn app_status(name: String, manual: String) -> Result<Value> {
+    let temp = tempfile::tempdir().map_err(|_| "storage")?;
+    let report = match name.as_str() {
+        "Chrome" | "Edge" => {
+            let channel = if name == "Edge" { "msedge" } else { "chrome" };
+            let exe = browser_path(channel, &manual)?;
+            let node = browser().ok_or("missing")?;
+            let base = node.parent().ok_or("missing")?;
+            let mut cmd = Command::new(&node);
+            cmd.arg(base.join("reader.cjs"));
+            process(
+                base,
+                cmd,
+                json!({"action":"availability","channel":channel,"exe":exe,"profile":temp.path()})
+                    .to_string(),
+                30,
+            )
+            .await?
+        }
+        "PowerShell" => {
+            shell(
+                temp.path(),
+                "Write-Output $PSVersionTable.PSVersion.ToString()",
+                20,
+            )
+            .await?
+        }
+        "Word" | "Excel" | "PowerPoint" => {
+            let process_name = match name.as_str() {
+                "Word" => "WINWORD",
+                "Excel" => "EXCEL",
+                _ => "POWERPNT",
+            };
+            let check = r#"if(Get-Process -Name PROCESS_NAME -ErrorAction SilentlyContinue){throw 'In use'}
+            $app=New-Object -ComObject 'APP_NAME.Application'
+            try { $app.AutomationSecurity=3; Write-Output $app.Version } finally { $app.Quit() }"#;
+            shell(
+                temp.path(),
+                &check
+                    .replace("APP_NAME", &name)
+                    .replace("PROCESS_NAME", process_name),
+                30,
+            )
+            .await?
+        }
+        _ => return Err("blocked".into()),
+    };
+    if report["exit"] != 0 {
+        return Err("missing".into());
+    }
+    let version = report["stdout"].as_str().unwrap_or_default().trim();
+    if version.is_empty() || version.len() > 80 {
+        return Err("format".into());
+    }
+    Ok(json!({"version":version,"launch":true,"control":true}))
 }

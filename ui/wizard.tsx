@@ -363,6 +363,18 @@ export default function Wizard({
             </summary>
             <label>
               {t(
+                "模型列表路径，仅限同一站点",
+                "模型清單路徑，僅限同一網站",
+                "Model list path on the same origin",
+              )}
+              <input
+                value={extra.modelsPath || ""}
+                onChange={(e) => change({ modelsPath: e.target.value.trim() })}
+                placeholder="/v1/models"
+              />
+            </label>
+            <label>
+              {t(
                 "代理地址，不含账号密码",
                 "代理位址，不含帳號密碼",
                 "Proxy URL without credentials",
@@ -555,6 +567,11 @@ export default function Wizard({
               {Object.entries({
                 image: t("图片", "圖片", "Image"),
                 tools: t("工具", "工具", "Tools"),
+                thinking: t(
+                  "思考强度调节",
+                  "思考強度調整",
+                  "Reasoning controls",
+                ),
                 cache: t("缓存", "快取", "Cache"),
                 web: t("搜索", "搜尋", "Search"),
               }).map(([key, title]) => (

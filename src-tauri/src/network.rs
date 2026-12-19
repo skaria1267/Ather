@@ -42,7 +42,20 @@ pub fn endpoints(p: &Provider) -> Result<(String, String)> {
         } else {
             format!("{base}{suffix}")
         },
-        format!("{base}/models"),
+        match p.extra["modelsPath"].as_str().filter(|x| !x.is_empty()) {
+            Some(path) => {
+                if !path.starts_with('/')
+                    || path.starts_with("//")
+                    || path.contains(['?', '#', '\\'])
+                {
+                    return Err("address".into());
+                }
+                let mut list = u.clone();
+                list.set_path(path);
+                list.to_string()
+            }
+            None => format!("{base}/models"),
+        },
     ))
 }
 pub(crate) fn client(timeout: u64) -> Result<Client> {

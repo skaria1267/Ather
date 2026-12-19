@@ -209,6 +209,8 @@ fn undo_redo_conflict() {
 pub fn recover(store: tauri::State<Store>, thread: String, dismiss: bool) -> Result<Value> {
     let db = store.db()?;
     if dismiss {
+        db.execute("DELETE FROM submissions WHERE thread=?", [&thread])
+            .map_err(|_| "storage")?;
         db.execute("DELETE FROM paused WHERE thread=?", [thread])
             .map_err(|_| "storage")?;
         return Ok(Value::Null);
@@ -248,7 +250,17 @@ pub fn recover(store: tauri::State<Store>, thread: String, dismiss: bool) -> Res
             .is_ok_and(|bytes| files::hash(&bytes) == digest);
         found.push(json!({"path":path,"matches":ok}));
     }
-    Ok(json!({"files":found,"provider":provider,"model":model,"folder":folder,"run":run}))
+    let uncertain: Option<String> = db
+        .query_row(
+            "SELECT origin FROM submissions WHERE thread=?",
+            [thread],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| "storage")?;
+    Ok(
+        json!({"uncertain":uncertain,"files":found,"provider":provider,"model":model,"folder":folder,"run":run}),
+    )
 }
 #[tauri::command]
 pub fn export_json(path: String, data: Value) -> Result<()> {

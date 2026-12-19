@@ -141,26 +141,48 @@ fn configure(store: State<Store>, p: Provider, key: String) -> Result<()> {
     {
         return Err("config".into());
     }
+    let key_was_empty = key.trim().is_empty();
     let k = store.key(&p, key)?;
     let b = if k.is_empty() {
         vec![]
     } else {
         secret::encrypt(&k)?
     };
-    store
-        .db()?
-        .execute(
-            "INSERT OR REPLACE INTO providers VALUES(?,?,?)",
-            params![p.id, serde_json::to_string(&p).map_err(|_| "config")?, b],
-        )
-        .map_err(|_| "storage")?;
+    let mut db = store.db()?;
+    let tx = db.transaction().map_err(|_| "storage")?;
+    let old: Option<String> = tx
+        .query_row("SELECT config FROM providers WHERE id=?", [&p.id], |r| {
+            r.get(0)
+        })
+        .ok();
+    if old
+        .and_then(|s| serde_json::from_str::<Provider>(&s).ok())
+        .is_some_and(|prev| {
+            prev.protocol != p.protocol
+                || prev.auth != p.auth
+                || prev.base != p.base
+                || prev.raw != p.raw
+                || prev.extra["proxy"] != p.extra["proxy"]
+                || !key_was_empty
+        })
+    {
+        tx.execute("DELETE FROM grants WHERE provider=?", [&p.id])
+            .map_err(|_| "storage")?;
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO providers VALUES(?,?,?)",
+        params![p.id, serde_json::to_string(&p).map_err(|_| "config")?, b],
+    )
+    .map_err(|_| "storage")?;
+    tx.commit().map_err(|_| "storage")?;
     Ok(())
 }
 #[tauri::command]
 fn forget(store: State<Store>, id: String) -> Result<()> {
-    store
-        .db()?
-        .execute("DELETE FROM providers WHERE id=?", [id])
+    let db = store.db()?;
+    db.execute("DELETE FROM grants WHERE provider=?", [&id])
+        .map_err(|_| "storage")?;
+    db.execute("DELETE FROM providers WHERE id=?", [id])
         .map_err(|_| "storage")?;
     Ok(())
 }
@@ -224,13 +246,27 @@ async fn chat(
         return Err("config".into());
     }
     let k = store.key(&p, String::new())?;
+    let mut p = p;
+    let o = options.unwrap_or_default();
+    config::effort(&mut p, &model, &o.effort)?;
+    if store
+        .db()?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM submissions WHERE thread=?)",
+            [&o.thread],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|_| "storage")?
+    {
+        return Err("uncertain".into());
+    }
     let (tx, rx) = oneshot::channel();
     store
         .runs
         .lock()
         .map_err(|_| "storage")?
         .insert(id.clone(), tx);
-    let o = options.unwrap_or_default();
+
     let thread = o.thread.clone();
     let active = o.active();
     if active {
@@ -242,7 +278,6 @@ async fn chat(
             )
             .map_err(|_| "storage")?;
     }
-    let mut p = p;
     if plain {
         p.stream = false;
     }
@@ -274,6 +309,14 @@ async fn chat(
             .map_err(|_| "storage")?;
     }
     if active
+        && !store
+            .db()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM submissions WHERE run=?)",
+                [&id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|_| "storage")?
         && (result.is_ok()
             || matches!(
                 result.as_ref().err().map(|v| v.as_str()),
@@ -331,6 +374,7 @@ fn main() {
             agent::decide,
             agent::journal,
             host::scan_apps,
+            host::app_status,
             files::artifact
         ])
         .run(tauri::generate_context!())
@@ -403,7 +447,8 @@ fn request_preview(
     mut prompt: String,
     options: agent::Options,
 ) -> Result<Value> {
-    let (p, _) = store.read(&provider)?;
+    let (mut p, _) = store.read(&provider)?;
+    config::effort(&mut p, &model, &options.effort)?;
     if !options.rules.is_empty() {
         let dir = files::root(&options.folder)?;
         let data = files::read(&dir, "AGENTS.md", 32768)?;
