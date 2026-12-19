@@ -136,6 +136,13 @@ fn configure(store: State<Store>, p: Provider, key: String) -> Result<()> {
     {
         return Err("config".into());
     }
+    validate(&p)?;
+    if p.extra["disabled"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|x| x.as_str() == Some(&p.models[0])))
+    {
+        return Err("config".into());
+    }
     let k = store.key(&p, key)?;
     let b = if k.is_empty() {
         vec![]
@@ -161,7 +168,29 @@ fn forget(store: State<Store>, id: String) -> Result<()> {
 }
 #[tauri::command]
 fn resolve(p: Provider) -> Result<String> {
-    Ok(network::endpoints(&p)?.0)
+    validate(&p)
+}
+fn validate(p: &Provider) -> Result<String> {
+    let url = network::endpoints(p)?.0;
+    let _ = config::headers(config::http(p, 25)?.post(&url), p)?;
+    config::apply(p, &mut json!({}))?;
+    if let Some(rates) = p.extra["rates"].as_str().filter(|v| !v.trim().is_empty()) {
+        if rates.split(',').count() != 4
+            || !rates.split(',').all(|v| {
+                v.trim()
+                    .parse::<f64>()
+                    .is_ok_and(|v| v.is_finite() && v >= 0.0)
+            })
+        {
+            return Err("format".into());
+        }
+    }
+    if p.extra.get("timeout").is_some()
+        && !(5..=600).contains(&p.extra["timeout"].as_u64().unwrap_or(0))
+    {
+        return Err("config".into());
+    }
+    Ok(url)
 }
 #[tauri::command]
 async fn models(store: State<'_, Store>, p: Provider, key: String) -> Result<Vec<String>> {

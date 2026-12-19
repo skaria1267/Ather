@@ -168,14 +168,14 @@ export function ApprovalCard({
       "Send this output to the model",
     ),
     office: t(
-      "在 Office 中导出副本",
-      "在 Office 中匯出副本",
-      "Export a copy with Office",
+      "使用 Office 处理副本并导出 PDF",
+      "使用 Office 處理副本並匯出 PDF",
+      "Process a copy and export PDF in Office",
     ),
     browser: t(
-      "打开独立浏览器，读取并截图",
-      "開啟獨立瀏覽器，讀取並擷取畫面",
-      "Open dedicated browser, read and capture",
+      "仅本次打开独立浏览器并截图。download 下载同站 PDF，takeover 可接管后点 Resume 继续",
+      "僅本次開啟獨立瀏覽器並擷取畫面。download 下載同站 PDF，takeover 可接管後按 Resume 繼續",
+      "Open dedicated browser once and capture. Download saves a same-origin PDF. In takeover, click Resume to continue.",
     ),
   };
   async function answer(allow: boolean) {

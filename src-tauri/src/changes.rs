@@ -34,6 +34,8 @@ fn replace(dir: &Path, name: &str, expected: &str, new: &[u8]) -> Result<()> {
     if files::hash(&files::read(dir, name, 32 * 1024 * 1024)?) != expected {
         return Err("conflict".into());
     }
+    // Windows cannot replace an open destination even with FILE_SHARE_DELETE.
+    drop(_guard);
     stage.persist(&path).map_err(|_| "conflict")?;
     if files::hash(&files::read(dir, name, 32 * 1024 * 1024)?) != files::hash(new) {
         return Err("conflict".into());

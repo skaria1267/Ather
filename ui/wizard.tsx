@@ -31,6 +31,21 @@ export default function Wizard({
     fail("");
     test(false);
   };
+  const extra = p.extra || {},
+    selected = model.trim();
+  function change(extraPatch: Partial<NonNullable<Provider["extra"]>>) {
+    patch({ extra: { ...extra, ...extraPatch } });
+  }
+  function toggle(field: "favorites" | "disabled", id: string) {
+    const a = extra[field] || [];
+    set({
+      ...p,
+      extra: {
+        ...extra,
+        [field]: a.includes(id) ? a.filter((x) => x !== id) : [...a, id],
+      },
+    });
+  }
   useEffect(() => {
     let active = true;
     resolved("");
@@ -50,7 +65,9 @@ export default function Wizard({
       }
       if (
         current &&
-        p.base !== current.base &&
+        (p.base !== current.base ||
+          p.extra?.proxy !== current.extra?.proxy ||
+          p.raw !== current.raw) &&
         !confirm(
           t(
             "密钥将发送到以下地址。已有会话后续也会将历史和图片发到这里，确认继续？",
@@ -244,18 +261,144 @@ export default function Wizard({
                 <>
                   <option value="5m">5 min</option>
                   <option value="1h">1 h</option>
+                  {["break5", "break60"].map((key, i) => (
+                    <option key={key} value={key}>
+                      {t(
+                        "断点 · 系统与上一轮文本",
+                        "斷點 · 系統與上一輪文字",
+                        "Breakpoints · system and previous text",
+                      )}{" "}
+                      · {i ? "1 h" : "5 min"}
+                    </option>
+                  ))}
                 </>
               ) : (
-                <option value="opt">
-                  {t(
-                    "客户端优化，上游自行决定",
-                    "用戶端最佳化，由上游決定",
-                    "Cache key, subject to provider support",
-                  )}
-                </option>
+                <>
+                  <option value="opt">
+                    {t(
+                      "客户端优化，上游自行决定",
+                      "用戶端最佳化，由上游決定",
+                      "Cache key, subject to provider support",
+                    )}
+                  </option>
+                  <option value="24h">
+                    24 h ·{" "}
+                    {t(
+                      "仅适用支持延长缓存的模型",
+                      "僅適用支援延長快取的模型",
+                      "Requires extended cache support",
+                    )}
+                  </option>
+                </>
               )}
             </select>
           </label>
+          <details className="advanced">
+            <summary>
+              {t(
+                "高级连接与计费",
+                "進階連線與計費",
+                "Advanced connection and pricing",
+              )}
+            </summary>
+            <label>
+              {t(
+                "代理地址，不含账号密码",
+                "代理位址，不含帳號密碼",
+                "Proxy URL without credentials",
+              )}
+              <input
+                value={extra.proxy || ""}
+                onChange={(e) => change({ proxy: e.target.value.trim() })}
+                placeholder="http://127.0.0.1:7890"
+              />
+            </label>
+            <label>
+              {t(
+                "超时秒数，5 至 600",
+                "逾時秒數，5 至 600",
+                "Timeout in seconds, 5 to 600",
+              )}
+              <input
+                type="number"
+                min={5}
+                max={600}
+                value={extra.timeout ?? ""}
+                onChange={(e) =>
+                  change({
+                    timeout: e.target.value
+                      ? Number(e.target.value)
+                      : undefined,
+                  })
+                }
+              />
+            </label>
+            <label>
+              {t(
+                "附加请求头，不要填写密钥",
+                "附加請求標頭，請勿填寫金鑰",
+                "Additional headers without credentials",
+              )}
+              <textarea
+                rows={2}
+                placeholder='{"X-Title":"Aether"}'
+                value={extra.headers || ""}
+                onChange={(e) => change({ headers: e.target.value })}
+              />
+            </label>
+            <label>
+              {t("请求参数", "請求參數", "Request parameters")}
+              <textarea
+                rows={3}
+                placeholder='{"temperature":0.7}'
+                value={extra.body || ""}
+                onChange={(e) => change({ body: e.target.value })}
+              />
+            </label>
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={extra.tags !== false}
+                onChange={(e) => change({ tags: e.target.checked })}
+              />
+              {t(
+                "解析正文开头的 think 标签",
+                "解析正文開頭的 think 標籤",
+                "Parse leading think tags",
+              )}
+            </label>
+            <label>
+              {t(
+                "历史预算，估算 Token 数，留空不压缩",
+                "歷史預算，估算 Token 數，留空不壓縮",
+                "Estimated history token budget, empty for unlimited",
+              )}
+              <input
+                type="number"
+                min={0}
+                value={extra.context ?? ""}
+                onChange={(e) =>
+                  change({
+                    context: e.target.value
+                      ? Number(e.target.value)
+                      : undefined,
+                  })
+                }
+              />
+            </label>
+            <label>
+              {t(
+                "每百万 Token 美元单价，依次为输入、输出、缓存读、缓存写",
+                "每百萬 Token 美元單價，依序為輸入、輸出、快取讀、快取寫",
+                "USD per million tokens for input, output, cache read, cache write",
+              )}
+              <input
+                placeholder="2,8,0.2,2.5"
+                value={extra.rates || ""}
+                onChange={(e) => change({ rates: e.target.value })}
+              />
+            </label>
+          </details>
         </>
       )}
       {step === 2 && (
@@ -311,12 +454,81 @@ export default function Wizard({
             {models
               .filter((m) => m.toLowerCase().includes(query.toLowerCase()))
               .map((m) => (
-                <button className="row option" key={m} onClick={() => pick(m)}>
-                  {m}
-                  {model === m && <Icon name="Check" />}
-                </button>
+                <div className="row modelItem" key={m}>
+                  <button
+                    className="row option"
+                    disabled={!!extra.disabled?.includes(m)}
+                    onClick={() => pick(m)}
+                  >
+                    {m}
+                    {model === m && <Icon name="Check" />}
+                  </button>
+                  <button
+                    aria-pressed={!!extra.favorites?.includes(m)}
+                    onClick={() => toggle("favorites", m)}
+                  >
+                    {extra.favorites?.includes(m)
+                      ? t("已收藏", "已收藏", "Favorite")
+                      : t("收藏", "收藏", "Star")}
+                  </button>
+                  <button
+                    disabled={selected === m && !extra.disabled?.includes(m)}
+                    onClick={() => toggle("disabled", m)}
+                  >
+                    {extra.disabled?.includes(m)
+                      ? t("启用", "啟用", "Enable")
+                      : t("禁用", "停用", "Disable")}
+                  </button>
+                </div>
               ))}
           </div>
+          {selected && (
+            <details className="advanced">
+              <summary>
+                {t(
+                  "手动设置当前模型能力",
+                  "手動設定目前模型能力",
+                  "Override selected model capabilities",
+                )}
+              </summary>
+              {Object.entries({
+                image: t("图片", "圖片", "Image"),
+                tools: t("工具", "工具", "Tools"),
+                cache: t("缓存", "快取", "Cache"),
+                web: t("搜索", "搜尋", "Search"),
+              }).map(([key, title]) => (
+                <label key={key}>
+                  {title}
+                  <select
+                    value={extra.caps?.[selected]?.[key] || ""}
+                    onChange={(e) =>
+                      set({
+                        ...p,
+                        extra: {
+                          ...extra,
+                          caps: {
+                            ...extra.caps,
+                            [selected]: {
+                              ...extra.caps?.[selected],
+                              [key]: e.target.value,
+                            },
+                          },
+                        },
+                      })
+                    }
+                  >
+                    <option value="">{t("未知", "未知", "Unknown")}</option>
+                    <option value="yes">
+                      {t("可用", "可用", "Supported")}
+                    </option>
+                    <option value="no">
+                      {t("不可用", "無法使用", "Unsupported")}
+                    </option>
+                  </select>
+                </label>
+              ))}
+            </details>
+          )}
         </>
       )}
       {err && step > 0 && (
@@ -346,7 +558,7 @@ export default function Wizard({
             busy ||
             (step === 1 && (!url || !p.name.trim())) ||
             (step === 2 && !tested) ||
-            (step === 3 && !model.trim())
+            (step === 3 && (!selected || !!extra.disabled?.includes(selected)))
           }
           onClick={step === 3 ? save : next}
         >

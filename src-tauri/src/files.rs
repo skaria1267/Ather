@@ -369,3 +369,25 @@ pub fn dropped(path: String) -> Result<Value> {
     let content = text(&dir, name)?;
     Ok(json!({"text":format!("[{name}]\n{content}")}))
 }
+
+#[test]
+fn blocks_junctions_and_hardlinks() {
+    let d = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let target = external.path().join("file.txt");
+    fs::write(&target, "external").unwrap();
+    fs::hard_link(&target, d.path().join("alias.txt")).unwrap();
+    assert!(read(d.path(), "alias.txt", 256).is_err());
+    let junction = d.path().join("outputs");
+    let code = std::process::Command::new(super::host::win().join("System32/cmd.exe"))
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(external.path())
+        .status()
+        .unwrap();
+    assert!(code.success());
+    assert!(read(d.path(), "outputs/file.txt", 256).is_err());
+    assert!(write(d.path(), "new.txt", b"should fail", "hash").is_err());
+    assert!(!external.path().join("new.txt").exists());
+    fs::remove_dir(&junction).unwrap();
+}

@@ -20,12 +20,15 @@ for (const [a, n] of [
 async function run() {
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
-  const { url, channel, wait, shot } = JSON.parse(input);
+  const { url, channel, wait, shot, action, selector, download } =
+    JSON.parse(input);
   const target = new URL(url);
   const answers = await dns.lookup(target.hostname, { family: 4, all: true });
   if (
     target.protocol !== "https:" ||
     target.port ||
+    target.username ||
+    target.password ||
     !answers.length ||
     answers.some((a) => blocked.check(a.address))
   )
@@ -67,14 +70,71 @@ async function run() {
     await context.routeWebSocket("**/*", (ws) => ws.close());
     const page = context.pages()[0] || (await context.newPage());
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25000 });
+    let source = page.locator("body");
+    if (action === "takeover") await page.pause();
+    if (action === "locate" || action === "download") {
+      if (
+        selector.includes(">>>") ||
+        selector.includes(">>") ||
+        selector.length > 350
+      )
+        throw Error("Invalid selector");
+      const element = page.locator("css=" + selector);
+      await element.waitFor({ state: "visible", timeout: 9000 });
+      await element.scrollIntoViewIfNeeded();
+      if (action === "locate") source = element;
+      else {
+        const href = await element.getAttribute("href");
+        if (!href) throw Error("Expected a link");
+        const file = new URL(href, page.url());
+        if (file.origin !== target.origin || file.username || file.password)
+          throw Error("Blocked target");
+        const bytes = await page.evaluate(async (href) => {
+          const r = await fetch(href, {
+            redirect: "error",
+            credentials: "omit",
+            referrerPolicy: "no-referrer",
+            signal: AbortSignal.timeout(20000),
+          });
+          if (
+            !r.ok ||
+            !r.headers
+              .get("content-type")
+              ?.toLowerCase()
+              .startsWith("application/pdf")
+          )
+            throw Error("Expected PDF");
+          let body = r.body.getReader(),
+            size = 0,
+            parts = [];
+          for (;;) {
+            let { done, value } = await body.read();
+            if (done) break;
+            size += value.length;
+            if (size > 8 * 1024 * 1024) {
+              await body.cancel();
+              throw Error("Size limit");
+            }
+            for (let i = 0; i < value.length; i += 8192)
+              parts.push(String.fromCharCode(...value.subarray(i, i + 8192)));
+          }
+          return btoa(parts.join(""));
+        }, file.href);
+        const buf = Buffer.from(bytes, "base64");
+        if (
+          buf.length > 8 * 1024 * 1024 ||
+          buf.subarray(0, 5).toString() !== "%PDF-"
+        )
+          throw Error("Invalid download");
+        require("node:fs").writeFileSync(download, buf, { flag: "wx" });
+      }
+    }
     await page.waitForTimeout(1000 * Math.max(2, Math.min(60, wait)));
     if (new URL(page.url()).origin !== target.origin)
       throw Error("Origin changed");
     await page.screenshot({ path: shot, timeout: 8000 });
     console.log((await page.title()).slice(0, 200));
-    console.log(
-      (await page.locator("body").innerText({ timeout: 4000 })).slice(0, 5000),
-    );
+    console.log((await source.innerText({ timeout: 4000 })).slice(0, 5000));
   } finally {
     await context.close();
   }

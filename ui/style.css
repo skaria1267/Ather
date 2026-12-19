@@ -895,3 +895,32 @@ footer {
     max-width: 95vw;
   }
 }
+.advanced {
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+.advanced summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.advanced textarea {
+  width: 100%;
+  resize: vertical;
+  font:
+    13px Consolas,
+    monospace;
+}
+.modelItem .option {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.modelItem button:not(.option) {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.modelItem [aria-pressed="true"] {
+  color: var(--accent);
+}
