@@ -1,6 +1,6 @@
 {
   "$schema":"https://schema.tauri.app/config/2",
-  "productName":"Aether","version":"0.2.0","identifier":"com.skaria1267.aether",
+  "productName":"Aether","version":"1.0.0-rc.1","identifier":"com.skaria1267.aether",
   "build":{"beforeBuildCommand":"npm run build","beforeDevCommand":"npm run build","frontendDist":"../dist"},
   "app":{"windows":[{"title":"Aether","label":"main","width":1120,"height":760,"minWidth":420,"minHeight":460,"center":true}],
   "security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-src 'none'; base-uri 'none'"}},

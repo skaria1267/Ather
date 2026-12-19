@@ -54,6 +54,7 @@ pub(crate) fn client(timeout: u64) -> Result<Client> {
         .map_err(|_| "network".into())
 }
 pub(crate) async fn request(r: RequestBuilder, p: &Provider, k: &str) -> Result<Response> {
+    let r = super::config::headers(r, p)?;
     let mut r = match p.auth.as_str() {
         "none" => r,
         "x-api-key" => r.header("x-api-key", k),
@@ -91,7 +92,7 @@ pub(crate) async fn bounded_json(mut r: Response) -> Result<Value> {
 }
 pub async fn models(p: Provider, k: String) -> Result<Vec<String>> {
     let mut url = Url::parse(&endpoints(&p)?.1).map_err(|_| "address")?;
-    let c = client(25)?;
+    let c = super::config::http(&p, 25)?;
     let mut models = vec![];
     for _ in 0..20 {
         let resp = request(c.get(url.clone()), &p, &k).await?;
@@ -193,6 +194,7 @@ pub(crate) fn payload(
     } else {
         b["messages"] = json!(messages)
     }
+    super::config::apply(p, &mut b)?;
     Ok(b)
 }
 #[derive(Default)]
@@ -244,7 +246,7 @@ impl Reply {
             self.thought += m["reasoning_content"]
                 .as_str()
                 .unwrap_or(s(&m["reasoning"]));
-            if m["tool_calls"].is_array() {
+            if m["tool_calls"].as_array().is_some_and(|a| !a.is_empty()) {
                 return Err("tool".into());
             }
             match s(&c["finish_reason"]) {
@@ -332,61 +334,22 @@ pub async fn send(
 ) -> Result<Value> {
     let target = endpoints(&p)?.0;
     let b = payload(&p, model, history, prompt, p.stream && !plain)?;
-    let resp = request(client(300)?.post(target).json(&b), &p, &k).await?;
+    let start = std::time::Instant::now();
+    let resp = request(super::config::http(&p, 300)?.post(target).json(&b), &p, &k).await?;
+    let v = super::wire::receive(resp, &p.protocol, p.stream && !plain, &channel, start).await?;
     let mut a = Reply::default();
-    let ct = resp
-        .headers()
-        .get("content-type")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
-    if ct.contains("event-stream") || (p.stream && !plain && !ct.contains("json")) {
-        let mut stream = resp.bytes_stream();
-        let mut buf = Vec::new();
-        let mut total = 0;
-        let mut tick = std::time::Instant::now();
-        'outer: while let Some(chunk) = stream.next().await {
-            let data = chunk.map_err(|_| "interrupted")?;
-            total += data.len();
-            if total > 16 * 1024 * 1024 {
-                return Err("size".into());
-            }
-            buf.extend_from_slice(&data);
-            while let Some(n) = buf.iter().position(|x| *x == b'\n') {
-                let line = buf.drain(..=n).collect::<Vec<_>>();
-                let line = std::str::from_utf8(&line).map_err(|_| "format")?;
-                let Some(event) = line.strip_prefix("data:").map(str::trim) else {
-                    continue;
-                };
-                if event == "[DONE]" {
-                    a.finished = true;
-                    break 'outer;
-                }
-                if event.is_empty() {
-                    continue;
-                }
-                let v: Value = serde_json::from_str(event).map_err(|_| "format")?;
-                let result = a.accept(&v);
-                if a.count == 1 || tick.elapsed().as_millis() >= 40 || result.is_err() {
-                    let _ = channel.send(a.snapshot());
-                    tick = std::time::Instant::now()
-                }
-                result?;
-            }
-        }
-        let _ = channel.send(a.snapshot());
-        if !a.finished {
-            return Err("interrupted".into());
-        }
-    } else {
-        let v = bounded_json(resp).await?;
-        let result = a.accept(&v);
-        let _ = channel.send(a.snapshot());
-        result?
+    let result = a.accept(&v);
+    let mut snap = a.snapshot();
+    super::config::parse_think(&mut snap, p.extra["tags"] != false);
+    if p.stream && !plain {
+        snap.as_object_mut().unwrap().remove("events");
     }
-    if a.text.trim().is_empty() {
+    let _ = channel.send(snap.clone());
+    result?;
+    if s(&snap["text"]).trim().is_empty() {
         return Err("empty".into());
     }
-    Ok(a.snapshot())
+    Ok(snap)
 }
 #[cfg(test)]
 mod tests {
@@ -403,6 +366,7 @@ mod tests {
             stream: true,
             raw: false,
             cache: String::new(),
+            extra: Value::Null,
         }
     }
     #[test]

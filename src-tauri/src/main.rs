@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod agent;
+mod config;
 mod docs;
 mod files;
 mod host;
 mod network;
 mod secret;
 mod web;
+mod wire;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,6 +33,8 @@ struct Provider {
     stream: bool,
     raw: bool,
     cache: String,
+    #[serde(default)]
+    extra: Value,
 }
 #[derive(Deserialize, Serialize)]
 struct Msg {
@@ -78,6 +82,7 @@ impl Store {
             || old.raw != p.raw
             || old.auth != p.auth
             || old.header != p.header
+            || old.extra["proxy"].as_str().unwrap_or("") != p.extra["proxy"].as_str().unwrap_or("")
         {
             return Err("rekey".into());
         }
@@ -194,6 +199,10 @@ async fn chat(
     let o = options.unwrap_or_default();
     let thread = o.thread.clone();
     let active = o.active();
+    let mut p = p;
+    if plain {
+        p.stream = false;
+    }
     let work = async {
         if active {
             agent::execute(&store, &id, p, k, model, history, prompt, channel, o).await
@@ -295,6 +304,7 @@ async fn title_request(
     }
     let key = store.key(&p, String::new())?;
     p.cache = "default".into();
+    p.extra["body"] = json!("");
     let url = network::endpoints(&p)?.0;
     let mut body=network::payload(&p,model,vec![Msg{role:"user".into(),text,image:String::new()}],"Summarize the subject in the same language in at most 16 characters. Output only the title.".into(),false)?;
     body[if p.protocol == "responses" {

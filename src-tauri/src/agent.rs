@@ -310,7 +310,7 @@ impl Run<'_> {
     }
 }
 
-fn definitions(o: &Options, p: &str) -> Vec<Value> {
+pub(crate) fn definitions(o: &Options, p: &str) -> Vec<Value> {
     let mut tools = vec![];
     let mut add = |name: &str, desc: &str, keys: &[&str]| {
         let mut props = json!({});
@@ -470,7 +470,7 @@ pub async fn execute(
         generated: HashMap::new(),
         searches: 0,
     };
-    let mut body = payload(&p, model.clone(), history, prompt, false)?;
+    let mut body = payload(&p, model.clone(), history, prompt, p.stream)?;
     let tools = definitions(&run.o, &p.protocol);
     let keys: Vec<_> = tools
         .iter()
@@ -489,7 +489,7 @@ pub async fn execute(
     let mut usage = json!({});
     let proto = p.protocol.as_str();
     let url = endpoints(&p)?.0;
-    let http = client(240)?;
+    let http = super::config::http(&p, 240)?;
     let mut count = 0;
     for n in 1..=run.o.rounds.clamp(1, 20) {
         run.num = n;
@@ -497,8 +497,9 @@ pub async fn execute(
         if body.to_string().len() > 32 * 1024 * 1024 {
             return Err("size".into());
         }
+        let start = Instant::now();
         let resp = request(http.post(&url).json(&body), &p, &k).await?;
-        let v = bounded_json(resp).await?;
+        let v = super::wire::receive(resp, &p.protocol, p.stream, &channel, start).await?;
         if !v["error"].is_null() || v["status"] == "failed" {
             return Err("upstream".into());
         }
@@ -524,6 +525,10 @@ pub async fn execute(
         }
         run.event(json!({"kind":"usage","usage":snap["usage"]}))?;
         if list.is_empty() {
+            super::config::parse_think(&mut snap, p.extra["tags"] != false);
+            if p.stream {
+                snap.as_object_mut().unwrap().remove("events");
+            }
             parsed?;
             snap["usage"] = usage;
             let _ = channel.send(snap.clone());
@@ -651,6 +656,7 @@ async fn sales_tool_over_http() {
             stream: false,
             raw: false,
             cache: "default".into(),
+            extra: Value::Null,
         };
         let srv = std::thread::spawn(move || {
             for turn in 0..if allowed { 2 } else { 1 } {
