@@ -30,6 +30,11 @@ jobs:
       - run: npm test
       - name: Chat flow with simulated Tauri IPC
         run: node tests/branches.mjs
+      - run: cargo metadata --format-version 1 --manifest-path src-tauri/Cargo.toml > deps.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Updated-lock
+          path: src-tauri/Cargo.lock
       - run: cargo test --release --manifest-path src-tauri/Cargo.toml
       - run: npm run tauri -- build --bundles nsis
       - name: Check Windows startup and package

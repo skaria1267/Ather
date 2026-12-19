@@ -1,4 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod docs;
+mod files;
+mod host;
 mod network;
 mod secret;
 use rusqlite::{params, Connection};
@@ -204,7 +207,16 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            load, save, configure, forget, resolve, models, chat, stop
+            load,
+            save,
+            configure,
+            forget,
+            resolve,
+            models,
+            chat,
+            stop,
+            files::inspect,
+            files::artifact
         ])
         .run(tauri::generate_context!())
         .expect("Aether startup failed");
