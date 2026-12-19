@@ -59,7 +59,11 @@ export default function Wizard({
   function next() {
     if (step === 1) {
       secret.current = input.current?.value.trim() || "";
-      if (!secret.current && !current && p.auth !== "none") {
+      if (
+        !secret.current &&
+        (!current || current.missingKey) &&
+        p.auth !== "none"
+      ) {
         fail("key");
         return;
       }
@@ -168,7 +172,7 @@ export default function Wizard({
     try {
       await invoke("configure", { p: data, key: secret.current });
       secret.current = "";
-      complete(data);
+      complete({ ...data, missingKey: false });
     } catch (e) {
       fail(String(e));
       wait(false);

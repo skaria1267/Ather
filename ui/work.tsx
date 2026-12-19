@@ -60,6 +60,7 @@ export type Prefs = {
   domains?: string;
   maxCost?: number;
   searchCost?: number;
+  forms?: boolean;
   shell?: boolean;
   office?: boolean;
   browser?: string;
@@ -115,6 +116,7 @@ export function options(d: Data, c: Thread) {
     shell: !!x.shell,
     office: !!x.office,
     browser: x.browser || "",
+    forms: !!x.forms,
     endpoint: x.endpoint || "",
     rounds: x.rounds || 12,
     budget: x.budget || 3,
@@ -170,6 +172,11 @@ export function ApprovalCard({
       "將以下輸出傳送給模型",
       "Send this output to the model",
     ),
+    submit: t(
+      "向第三方提交以下表单，可能产生不可撤销的外部操作。只授权一次，不附带浏览器登录信息。",
+      "向第三方提交下列表單，可能產生無法復原的外部操作。僅授權一次，不含瀏覽器登入資訊。",
+      "Submit this public form once, without browser credentials. External effects may be irreversible.",
+    ),
     template: t(
       "仅允许你信任的本地模板。将在 Office 打开临时副本并生成修订版。",
       "僅允許你信任的本機範本。將在 Office 開啟暫存副本並產生修訂版。",
@@ -196,6 +203,20 @@ export function ApprovalCard({
           "確認執行上述完整命令？這不是沙箱。",
           "Confirm this exact command? It will run outside a sandbox.",
         ),
+      )
+    )
+      return;
+    if (
+      allow &&
+      ask.action === "submit" &&
+      !confirm(
+        t(
+          "再次确认提交表单及所列文件到",
+          "再次確認提交表單及列出的檔案至",
+          "Confirm this form and listed upload to",
+        ) +
+          "\n" +
+          (ask.detail as any).destination,
       )
     )
       return;
@@ -267,7 +288,9 @@ export function ApprovalCard({
         </button>
         <button
           disabled={busy}
-          className={ask.action === "command" ? "red" : "primary"}
+          className={
+            ["command", "submit"].includes(ask.action) ? "red" : "primary"
+          }
           onClick={() => answer(true)}
         >
           {t("允许", "允許", "Allow")}
@@ -689,11 +712,16 @@ export function Preferences({
     set({ blocks: v });
   };
   const preview = assemble(d, c);
-  const [body, display] = useState<string>("");
+  const [body, display] = useState<string>(""),
+    [previewTarget, target] = useState("");
   const payload = async () => {
     try {
+      const [provider, model] = previewTarget
+        ? JSON.parse(previewTarget)
+        : [c.provider, c.model];
+      const tmp = { ...c, provider, model };
       const history = trimHistory(
-        c,
+        tmp,
         [
           ...c.messages,
           {
@@ -703,14 +731,14 @@ export function Preferences({
             moreImages: c.moreImages,
           },
         ],
-        ps.find((p) => p.id === c.provider),
+        ps.find((p) => p.id === provider),
       ).history;
       const v = await invoke("request_preview", {
-        provider: c.provider,
-        model: c.model,
+        provider,
+        model,
         history,
-        prompt: preview,
-        options: options(d, c),
+        prompt: assemble(d, tmp),
+        options: options(d, tmp),
       });
       display(JSON.stringify(v, null, 2));
     } catch (e) {
@@ -935,7 +963,34 @@ export function Preferences({
           </p>
         )}
         <pre>{preview}</pre>
-        <button disabled={!c.provider} onClick={payload}>
+        <label>
+          {t(
+            "模拟序列化目标，不发送请求",
+            "模擬序列化目標，不傳送請求",
+            "Preview format without sending",
+          )}
+          <select
+            value={previewTarget}
+            onChange={(e) => {
+              target(e.target.value);
+              display("");
+            }}
+          >
+            <option value="">
+              {t("当前模型", "目前模型", "Current model")}
+            </option>
+            {ps.flatMap((a) =>
+              a.models
+                .filter((m) => !a.extra?.disabled?.includes(m))
+                .map((m) => (
+                  <option key={a.id + m} value={JSON.stringify([a.id, m])}>
+                    {a.name} / {m} · {a.protocol}
+                  </option>
+                )),
+            )}
+          </select>
+        </label>
+        <button disabled={!c.provider && !previewTarget} onClick={payload}>
           {t(
             "生成当前请求预览",
             "產生目前請求預覽",
@@ -1133,13 +1188,38 @@ export function Preferences({
           )}
           <select
             value={x.browser || ""}
-            onChange={(e) => set({ browser: e.target.value })}
+            onChange={(e) => set({ browser: e.target.value, forms: false })}
           >
             <option value="">{t("关闭", "關閉", "Off")}</option>
             <option value="msedge">Edge</option>
             <option value="chrome">Chrome</option>
           </select>
         </label>
+        {x.browser && (
+          <label className="row">
+            <input
+              type="checkbox"
+              checked={!!x.forms}
+              onChange={(e) => set({ forms: e.target.checked })}
+            />
+            {t(
+              "允许请求提交公开表单或上传本轮成果，每次双重确认",
+              "允許請求提交公開表單或上傳本輪成果，每次雙重確認",
+              "Allow requests to submit public forms or upload a new artifact. Two confirmations required.",
+            )}
+          </label>
+        )}
+        <button
+          onClick={() =>
+            set({ shell: false, forms: false, browser: "", office: false })
+          }
+        >
+          {t(
+            "关闭所有本机联动",
+            "關閉所有本機整合",
+            "Disable local integrations",
+          )}
+        </button>
         <small>
           {t(
             "只在工作区自动模式提供，命令不受目录限制。浏览器还需开启联网。",

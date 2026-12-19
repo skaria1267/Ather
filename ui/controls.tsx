@@ -346,14 +346,12 @@ export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
       cut += 2;
     }
   }
-  const kept = actual
-    .slice(cut)
-    .map((m) => ({
-      role: m.role,
-      text: m.text,
-      image: m.image || "",
-      more_images: m.moreImages || [],
-    }));
+  const kept = actual.slice(cut).map((m) => ({
+    role: m.role,
+    text: m.text,
+    image: m.image || "",
+    more_images: m.moreImages || [],
+  }));
   if (cut && kept.length) {
     outline = outline.slice(-Math.min(3500, Math.ceil(budget * 0.2)));
     kept[0].text =

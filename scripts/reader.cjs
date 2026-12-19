@@ -20,7 +20,7 @@ for (const [a, n] of [
 async function run() {
   let input = "";
   for await (const chunk of process.stdin) input += chunk;
-  const { url, channel, wait, shot, action, selector, download } =
+  const { url, channel, wait, shot, action, selector, download, submission } =
     JSON.parse(input);
   const target = new URL(url);
   const answers = await dns.lookup(target.hostname, { family: 4, all: true });
@@ -70,6 +70,89 @@ async function run() {
     await context.routeWebSocket("**/*", (ws) => ws.close());
     const page = context.pages()[0] || (await context.newPage());
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25000 });
+    if (action === "submit") {
+      const endpoint = new URL(submission.endpoint);
+      if (
+        endpoint.origin !== target.origin ||
+        endpoint.username ||
+        endpoint.password ||
+        endpoint.hash
+      )
+        throw Error("Blocked endpoint");
+      const keys = Object.keys(submission.fields);
+      const forms = await page
+        .locator("form")
+        .evaluateAll((nodes) =>
+          nodes.map((f) => ({
+            action: f.action,
+            method: f.method,
+            inputs: Array.from(f.elements, (e) => [e.name, e.type]),
+          })),
+        );
+      const matches = forms.filter(
+        (f) =>
+          f.method === "post" &&
+          f.action === endpoint.href &&
+          keys.every((k) =>
+            f.inputs.some(
+              ([name, type]) =>
+                name === k &&
+                [
+                  "text",
+                  "textarea",
+                  "search",
+                  "email",
+                  "number",
+                  "select-one",
+                  "tel",
+                  "url",
+                ].includes(type),
+            ),
+          ) &&
+          (!submission.file ||
+            f.inputs.some(([n, t]) => n === "file" && t === "file")),
+      );
+      if (matches.length !== 1) throw Error("Ambiguous form");
+      // The site receives no file handles, browser credentials or access to approved bytes.
+      const form = submission.file ? new FormData() : new URLSearchParams();
+      for (const [k, v] of Object.entries(submission.fields)) form.append(k, v);
+      if (submission.file)
+        form.append(
+          "file",
+          new Blob([Buffer.from(submission.file, "base64")]),
+          submission.name,
+        );
+      const payload = new Response(form);
+      const bytes = Buffer.from(await payload.arrayBuffer());
+      await page.screenshot({ path: shot, timeout: 8000 });
+      const status = await new Promise((resolve, reject) => {
+        const req = require("node:https").request(
+          endpoint,
+          {
+            method: "POST",
+            agent: false,
+            family: 4,
+            lookup: (_host, opts, cb) =>
+              opts.all
+                ? cb(null, [answers[0]])
+                : cb(null, answers[0].address, 4),
+            headers: {
+              "content-type": payload.headers.get("content-type"),
+              "content-length": bytes.length,
+            },
+            signal: AbortSignal.timeout(20000),
+          },
+          (response) => {
+            resolve(response.statusCode);
+            response.destroy();
+          },
+        );
+        req.on("error", reject);
+        req.end(bytes);
+      });
+      console.log(status);
+      return;
+    }
     let source = page.locator("body");
     if (action === "takeover") await page.pause();
     if (action === "locate" || action === "download") {

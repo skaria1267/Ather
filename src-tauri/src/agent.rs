@@ -19,6 +19,7 @@ pub struct Options {
     pub shell: bool,
     pub office: bool,
     pub browser: String,
+    pub forms: bool,
     pub rounds: usize,
     pub timeout: u64,
     pub budget: u32,
@@ -86,6 +87,7 @@ struct Run<'a> {
     approved: HashMap<String, String>,
     generated: HashMap<String, String>,
     searches: u32,
+    submitted: bool,
     remember: bool,
 }
 impl Run<'_> {
@@ -205,12 +207,92 @@ impl Run<'_> {
             self.check_path("outputs")?;
             self.check_path(s(&args["copy"]))?;
         }
+        if name == "browser_submit" {
+            use base64::Engine;
+            if self.submitted
+                || !write
+                || !self.o.forms
+                || self.o.browser.is_empty()
+                || self.o.search.is_empty()
+                || self.searches >= self.o.budget.clamp(1, 10)
+            {
+                return Err("blocked".into());
+            }
+            let dir = dir.as_ref().ok_or("blocked")?;
+            self.check_path("outputs")?;
+            let url = s(&args["url"]);
+            let endpoint = s(&args["endpoint"]);
+            check_domain(url, &self.o.domains)?;
+            if web::valid(url)?.origin() != web::valid(endpoint)?.origin() || endpoint.contains('#')
+            {
+                return Err("blocked".into());
+            }
+            let fields: Value = serde_json::from_str(s(&args["fields"])).map_err(|_| "format")?;
+            let obj = fields.as_object().ok_or("format")?;
+            if obj.len() > 20
+                || fields.to_string().len() > 8192
+                || obj.iter().any(|(k, v)| {
+                    !v.is_string()
+                        || k.is_empty()
+                        || !k
+                            .chars()
+                            .all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '-')
+                        || ["pass", "token", "secret", "key", "cookie", "auth"]
+                            .iter()
+                            .any(|x| k.to_ascii_lowercase().contains(*x))
+                })
+            {
+                return Err("blocked".into());
+            }
+            let mut approval =
+                json!({"page":url,"destination":endpoint,"fields":fields,"method":"POST"});
+            let mut data = json!({"endpoint":endpoint,"fields":fields});
+            if !path.is_empty() {
+                if !path.starts_with("outputs/")
+                    || !["txt", "docx", "xlsx", "pptx", "csv", "md", "json"]
+                        .contains(&path.rsplit('.').next().unwrap_or(""))
+                {
+                    return Err("blocked".into());
+                }
+                let digest = self.generated.get(path).ok_or("blocked")?;
+                let bytes = files::read(dir, path, 4 * 1024 * 1024)?;
+                if &files::hash(&bytes) != digest {
+                    return Err("conflict".into());
+                }
+                approval["file"] =
+                    json!({"name":path,"bytes":bytes.len(),"hash":digest,"field":"file"});
+                data["file"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+                data["name"] = json!(path.trim_start_matches("outputs/"));
+            } else if obj.is_empty() {
+                return Err("format".into());
+            }
+            self.ask("submit", approval).await?;
+            self.submitted = true;
+            self.searches += 1;
+            self.event(json!({"kind":"posting","origin":web::valid(endpoint)?.origin().ascii_serialization(),"path":path}))?;
+            let v = host::browse(dir, url, &self.o.browser, 2, "submit", "", Some(data))
+                .await
+                .map_err(|_| "uncertain")?;
+            if v["exit"] != 0 {
+                return Err("uncertain".into());
+            }
+            let status = s(&v["stdout"])
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| "uncertain")?;
+            self.event(json!({"kind":"posted","status":status}))?;
+            self.record_file(&v["file"], false)?;
+            return Ok(json!({"status":status,"success":(200..300).contains(&status)}));
+        }
         if matches!(
             name,
             "web_search" | "read_webpage" | "browse_page" | "browser_action"
         ) {
             if self.o.search.is_empty() || self.searches >= self.o.budget.clamp(1, 10) {
                 return Err("limit".into());
+            }
+            if name == "browser_action" && s(&args["action"]) == "submit" {
+                return Err("blocked".into());
             }
             if name != "web_search" {
                 check_domain(s(&args["url"]), &self.o.domains)?;
@@ -240,8 +322,16 @@ impl Run<'_> {
                     json!({"url":url,"browser":self.o.browser,"seconds":if action=="takeover"{300}else{self.o.wait},"action":action,"selector":selector}),
                 )
                 .await?;
-                let v = host::browse(folder, url, &self.o.browser, self.o.wait, action, selector)
-                    .await?;
+                let v = host::browse(
+                    folder,
+                    url,
+                    &self.o.browser,
+                    self.o.wait,
+                    action,
+                    selector,
+                    None,
+                )
+                .await?;
                 self.record_file(&v["file"], false)?;
                 self.record_file(&v["download"], false)?;
                 self.ask("return", json!({"text":v["stdout"],"exit":v["exit"]}))
@@ -356,7 +446,7 @@ impl Run<'_> {
                 let script = s(&args["command"]);
                 let timeout = self.o.timeout.clamp(1, 120);
                 self.ask("command",json!({"command":script,"program":host::scan_apps()["PowerShell"],"timeout":timeout})).await?;
-                let v = host::shell(&dir, script, timeout).await?;
+                let v = host::live_shell(&dir, script, timeout, Some((*self.chan).clone())).await?;
                 self.event(json!({"kind":"terminal","exit":v["exit"],"ms":v["ms"]}))?;
                 self.ask("return", v.clone()).await?;
                 Ok(v)
@@ -479,6 +569,9 @@ pub(crate) fn definitions(o: &Options, p: &str) -> Vec<Value> {
                 add("office_export","Export a newly created Office file from this run to PDF using local Microsoft Office. PPT also exports PNG previews. Give returned relative path.",&["path"]);
             }
             if !o.search.is_empty() && !o.browser.is_empty() {
+                if o.forms {
+                    add("browser_submit","Only at the explicit user request, submit one public, unauthenticated same-origin POST form. url is page, endpoint is exact form action, fields a JSON string of string values. path must be empty or an artifact made this run for the file field. No credentials. Never retry.",&["url","endpoint","fields","path"])
+                }
                 add("browser_action","Open public HTTPS in a visible dedicated browser. action locate reads one CSS selector, download saves a same-origin PDF link, takeover pauses up to 5 min until user resumes in Inspector (selector empty). No site submissions.",&["url","action","selector"]);
                 add("browse_page","Read a public HTTPS page in the dedicated visible browser and save a screenshot locally. User approval needed.",&["url"]);
             }
@@ -616,6 +709,7 @@ pub async fn execute(
         approved: HashMap::new(),
         generated: HashMap::new(),
         searches: 0,
+        submitted: false,
         remember: false,
     };
     let mut body = payload(&p, model.clone(), history, prompt, p.stream)?;
@@ -725,6 +819,8 @@ pub async fn execute(
                         | "office_export"
                         | "office_edit"
                         | "browser_action"
+                        | "office_template"
+                        | "browser_submit"
                 ) {
                     completed.values().find(|(x, _)| *x == signature)
                 } else {
@@ -746,7 +842,7 @@ pub async fn execute(
                 if let Err(e) = &result {
                     if matches!(
                         e.as_str(),
-                        "denied" | "stopped" | "blocked" | "conflict" | "timeout"
+                        "denied" | "stopped" | "blocked" | "conflict" | "timeout" | "uncertain"
                     ) {
                         return Err(e.clone());
                     }

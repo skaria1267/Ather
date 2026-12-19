@@ -8,6 +8,7 @@ mod host;
 mod network;
 mod preview;
 mod secret;
+mod storage;
 mod web;
 mod wire;
 use rusqlite::{params, Connection};
@@ -56,7 +57,8 @@ fn init(db: &Connection) -> Result<()> {
  CREATE TABLE IF NOT EXISTS audit(thread TEXT NOT NULL,data TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS thread_index ON audit(thread);
  ").map_err(|_|"storage".to_string())?;
-    changes::migrate(db)
+    changes::migrate(db)?;
+    storage::init(db)
 }
 impl Store {
     fn db(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
@@ -104,31 +106,24 @@ fn load(store: State<Store>) -> Result<Value> {
         .query_row("SELECT data FROM state WHERE id=1", [], |r| r.get(0))
         .map_err(|_| "storage")?;
     let mut st = db
-        .prepare("SELECT config FROM providers ORDER BY rowid")
+        .prepare("SELECT config,length(secret) FROM providers ORDER BY rowid")
         .map_err(|_| "storage")?;
     let rows = st
-        .query_map([], |r| r.get::<_, String>(0))
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
         .map_err(|_| "storage")?;
     let mut ps = vec![];
     for row in rows {
-        ps.push(
-            serde_json::from_str::<Provider>(&row.map_err(|_| "storage")?)
-                .map_err(|_| "storage")?,
-        )
+        let (cfg, len) = row.map_err(|_| "storage")?;
+        let mut value: Value = serde_json::from_str(&cfg).map_err(|_| "storage")?;
+        value["missingKey"] = json!(len == 0 && value["auth"] != "none");
+        ps.push(value)
     }
-    Ok(json!({"providers":ps,"state":serde_json::from_str::<Value>(&data).map_err(|_|"storage")?}))
+    Ok(json!({"providers":ps,"state":storage::hydrate(&db,&data)?}))
 }
 #[tauri::command]
 fn save(store: State<Store>, data: Value) -> Result<()> {
-    let s = data.to_string();
-    if s.len() > 64 * 1024 * 1024 {
-        return Err("size".into());
-    }
-    store
-        .db()?
-        .execute("UPDATE state SET data=? WHERE id=1", [s])
-        .map_err(|_| "storage")?;
-    Ok(())
+    let mut db = store.db()?;
+    storage::persist(&mut db, data)
 }
 #[tauri::command]
 fn configure(store: State<Store>, p: Provider, key: String) -> Result<()> {
@@ -312,6 +307,8 @@ fn main() {
             load,
             save,
             configure,
+            storage::clear_key,
+            storage::data_info,
             forget,
             resolve,
             models,

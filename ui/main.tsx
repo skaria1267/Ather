@@ -1,3 +1,4 @@
+import { LocalData } from "./data";
 import { CodeCopy, DirectorySummary } from "./preview";
 import {
   WorkspaceList,
@@ -119,6 +120,7 @@ function App() {
     p = ps.find(
       (x) =>
         x.id === c?.provider &&
+        !x.missingKey &&
         x.models.includes(c.model) &&
         !x.extra?.disabled?.includes(c.model),
     );
@@ -458,6 +460,7 @@ function App() {
       const source = ps.find(
         (a) =>
           a.id === provider &&
+          !a.missingKey &&
           a.models.includes(model) &&
           !a.extra?.disabled?.includes(model),
       );
@@ -541,7 +544,10 @@ function App() {
     keepDraft = false,
     recovery = false,
     p: Provider | undefined = ps.find(
-      (a) => a.id === base.provider && !a.extra?.disabled?.includes(base.model),
+      (a) =>
+        a.id === base.provider &&
+        !a.missingKey &&
+        !a.extra?.disabled?.includes(base.model),
     ),
   ) {
     if (sending.current || !p) return;
@@ -622,7 +628,12 @@ function App() {
     if (asBranch) add(x);
     else patch(x.id, x);
     const id = uuid(),
-      channel = new Channel<Partial<Message> & { log?: Log }>(),
+      channel = new Channel<
+        Partial<Message> & {
+          log?: Log;
+          terminal?: { kind: string; text: string; truncated: boolean };
+        }
+      >(),
       startTime = Date.now();
     let msg: Message = {
       role: "assistant",
@@ -659,7 +670,16 @@ function App() {
         innerWidth >= 960
       )
         panel(true);
-      if (v.log) msg = { ...msg, logs: [...(msg.logs || []), v.log] };
+      if (v.terminal)
+        msg = {
+          ...msg,
+          liveOutput: {
+            ...msg.liveOutput,
+            [v.terminal.kind]:
+              v.terminal.text + (v.terminal.truncated ? "\n[16 KiB]" : ""),
+          },
+        };
+      else if (v.log) msg = { ...msg, logs: [...(msg.logs || []), v.log] };
       else msg = { ...msg, ...v };
       running((old) => (old?.id === id ? { id, thread: x.id, msg } : old));
     };
@@ -682,7 +702,12 @@ function App() {
       patch(x.id, {
         messages: [
           ...history,
-          { ...msg, ask: null, ms: Date.now() - startTime },
+          {
+            ...msg,
+            liveOutput: undefined,
+            ask: null,
+            ms: Date.now() - startTime,
+          },
         ],
       });
       running(undefined);
@@ -1274,6 +1299,18 @@ function App() {
                       {!!m.logs?.length && (
                         <Trail logs={m.logs} t={t} fail={fail} />
                       )}
+                      {live && m.liveOutput && (
+                        <details className="jobcard" open>
+                          <summary>
+                            PowerShell ·{" "}
+                            {t("实时输出", "即時輸出", "Live output")}
+                          </summary>
+                          <pre>{m.liveOutput.stdout}</pre>
+                          {m.liveOutput.stderr && (
+                            <pre className="danger">{m.liveOutput.stderr}</pre>
+                          )}
+                        </details>
+                      )}
                       {live && m.ask && (
                         <ApprovalCard
                           key={m.ask.ticket}
@@ -1295,7 +1332,7 @@ function App() {
                             {m.events ?? 0} {t("个事件", "個事件", "events")}
                           </small>
                           <button
-                            disabled={!!run || !p}
+                            disabled={!!run || !p || m.error === "uncertain"}
                             onClick={() =>
                               send(c, c.messages.slice(0, i), true, true)
                             }
@@ -1792,6 +1829,8 @@ function App() {
                         onClick={() => wizard(a)}
                       >
                         {a.name} · {protocols[a.protocol]} ({a.models.length}){" "}
+                        {a.missingKey &&
+                          t("需要密钥", "需要金鑰", "Key required")}{" "}
                         <Icon name="FilePenLine" />
                       </button>
                       {icon(
@@ -1827,6 +1866,22 @@ function App() {
                     <Icon name="Plus" />
                     {connect}
                   </button>
+                  <LocalData
+                    d={d}
+                    c={c}
+                    ps={ps}
+                    t={t}
+                    fail={fail}
+                    update={update}
+                    busy={!!run}
+                    forget={(id) =>
+                      providers((items) =>
+                        items.map((a) =>
+                          a.id === id ? { ...a, missingKey: true } : a,
+                        ),
+                      )
+                    }
+                  />
                   <Presets
                     d={d}
                     c={c}
@@ -1969,7 +2024,7 @@ function App() {
                           <button
                             key={m}
                             className="row option"
-                            disabled={!!run}
+                            disabled={!!run || a.missingKey}
                             onClick={() => switchTo(a, m)}
                           >
                             {a.extra?.favorites?.includes(m) && (
@@ -2033,6 +2088,33 @@ function App() {
                           <small>{new Date(x.updated).toLocaleString()}</small>
                           {tab && t("恢复", "還原", "Restore")}
                         </button>
+                        {tab === "trash" && (
+                          <button
+                            className="danger"
+                            disabled={!!run}
+                            onClick={() => {
+                              if (
+                                confirm(
+                                  t(
+                                    "永久删除会话、未共享的附件和撤销快照？磁盘文件保留。",
+                                    "永久刪除對話、未共用的附件及復原快照？磁碟檔案會保留。",
+                                    "Permanently delete chat, unshared attachments and undo snapshots? Files on disk will remain.",
+                                  ) +
+                                    "\n" +
+                                    title(x),
+                                )
+                              )
+                                update({
+                                  threads: d.threads.filter(
+                                    (v) => v.id !== x.id,
+                                  ),
+                                  purged: [...(d.purged || []), x.id],
+                                });
+                            }}
+                          >
+                            {t("永久删除", "永久刪除", "Delete permanently")}
+                          </button>
+                        )}
                       </div>
                     ))}
                 </>

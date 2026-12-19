@@ -1,6 +1,7 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
 export { invoke, Channel };
 export type Provider = {
+  missingKey?: boolean;
   extra?: {
     headers?: string;
     proxy?: string;
@@ -25,6 +26,7 @@ export type Provider = {
   cache: string;
 };
 export type Message = {
+  liveOutput?: Record<string, string>;
   pinned?: boolean;
   preset?: string;
   switchNote?: string;
@@ -102,6 +104,7 @@ export type Preset = {
   updated: number;
 };
 export type Data = {
+  purged?: string[];
   projects?: Record<string, Project>;
   presets?: Preset[];
   appearance?: {
@@ -171,6 +174,11 @@ export const protocols: Record<string, string> = {
 };
 export const errorText = (e: string, n: number) => {
   const rows: Record<string, string[]> = {
+    uncertain: [
+      "外部提交状态不明，请到目标网站核实，切勿重复提交",
+      "外部提交狀態不明，請前往目標網站核實，切勿重複提交",
+      "Submission status unknown. Check the destination before submitting again.",
+    ],
     "HTTP 401": [
       "密钥无效或无权限",
       "金鑰無效或無權限",

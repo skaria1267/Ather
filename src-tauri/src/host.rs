@@ -75,7 +75,11 @@ fn attach(child: &std::process::Child) -> Result<Job> {
         Ok(job)
     }
 }
-fn drain(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+fn drain(
+    mut stream: impl Read + Send + 'static,
+    live: Option<tauri::ipc::Channel<Value>>,
+    kind: &'static str,
+) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         let mut bytes = vec![];
@@ -85,6 +89,11 @@ fn drain(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<
             }
             let keep = (16384 - bytes.len()).min(n);
             bytes.extend_from_slice(&buf[..keep]);
+            if keep > 0 {
+                if let Some(channel) = &live {
+                    let _=channel.send(json!({"terminal":{"kind":kind,"text":String::from_utf8_lossy(&bytes),"truncated":bytes.len()==16384}}));
+                }
+            }
         }
         bytes
     })
@@ -95,7 +104,16 @@ async fn process(dir: &Path, cmd: Command, input: String, seconds: u64) -> Resul
     }
     run_child(dir, cmd, input, seconds).await
 }
-async fn run_child(dir: &Path, mut cmd: Command, input: String, seconds: u64) -> Result<Value> {
+async fn run_child(dir: &Path, cmd: Command, input: String, seconds: u64) -> Result<Value> {
+    stream_child(dir, cmd, input, seconds, None).await
+}
+async fn stream_child(
+    dir: &Path,
+    mut cmd: Command,
+    input: String,
+    seconds: u64,
+    live: Option<tauri::ipc::Channel<Value>>,
+) -> Result<Value> {
     cmd.current_dir(dir)
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
@@ -136,8 +154,12 @@ async fn run_child(dir: &Path, mut cmd: Command, input: String, seconds: u64) ->
         e
     })?;
     let mut stdin = child.stdin.take().ok_or("missing")?;
-    let out = drain(child.stdout.take().ok_or("missing")?);
-    let err = drain(child.stderr.take().ok_or("missing")?);
+    let out = drain(
+        child.stdout.take().ok_or("missing")?,
+        live.clone(),
+        "stdout",
+    );
+    let err = drain(child.stderr.take().ok_or("missing")?, live, "stderr");
     std::thread::spawn(move || {
         let _ = stdin.write_all(input.as_bytes());
     });
@@ -160,12 +182,23 @@ async fn run_child(dir: &Path, mut cmd: Command, input: String, seconds: u64) ->
     )
 }
 pub async fn shell(dir: &Path, command: &str, timeout: u64) -> Result<Value> {
+    live_shell(dir, command, timeout, None).await
+}
+pub async fn live_shell(
+    dir: &Path,
+    command: &str,
+    timeout: u64,
+    live: Option<tauri::ipc::Channel<Value>>,
+) -> Result<Value> {
+    if unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() } != 0 {
+        return Err("admin".into());
+    }
     if command.trim().is_empty() || command.len() > 24000 {
         return Err("size".into());
     }
     let mut cmd = Command::new(ps());
     cmd.args(["-NoLogo","-NoProfile","-NonInteractive","-Command",r#"[Console]::InputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $code=[Console]::In.ReadToEnd(); $ErrorActionPreference='Stop'; & ([scriptblock]::Create($code)); if ($LASTEXITCODE) {exit $LASTEXITCODE}"#]);
-    process(dir, cmd, command.to_owned(), timeout.clamp(1, 120)).await
+    stream_child(dir, cmd, command.to_owned(), timeout.clamp(1, 120), live).await
 }
 pub async fn browse(
     dir: &Path,
@@ -174,13 +207,19 @@ pub async fn browse(
     wait: u64,
     action: &str,
     selector: &str,
+    submission: Option<Value>,
 ) -> Result<Value> {
+    if (action == "submit") != submission.is_some() {
+        return Err("blocked".into());
+    }
     let u = super::web::valid(url)?;
     if !matches!(channel, "msedge" | "chrome") {
         return Err("blocked".into());
     }
-    if !matches!(action, "read" | "locate" | "download" | "takeover")
-        || selector.len() > 350
+    if !matches!(
+        action,
+        "read" | "locate" | "download" | "takeover" | "submit"
+    ) || selector.len() > 350
         || (matches!(action, "locate" | "download") && selector.trim().is_empty())
     {
         return Err("format".into());
@@ -199,7 +238,7 @@ pub async fn browse(
     let mut result = process(
         base,
         cmd,
-        json!({"channel":channel,"url":u.as_str(),"wait":wait.min(60),"shot":shot,"action":action,"selector":selector,"download":download}).to_string(),
+        json!({"channel":channel,"url":u.as_str(),"wait":wait.min(60),"shot":shot,"action":action,"selector":selector,"download":download,"submission":submission}).to_string(),
         if action=="takeover"{300}else{110},
     )
     .await?;
