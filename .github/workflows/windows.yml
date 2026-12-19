@@ -1,0 +1,60 @@
+name: Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', '.github/workflows/windows.yml']
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --release --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri -- build --bundles nsis
+      - name: Check Windows startup and package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Path "out/测试 路径" -Force
+          Copy-Item src-tauri/target/release/aether.exe "out/测试 路径/Aether.exe"
+          $app = Start-Process "out/测试 路径/Aether.exe" -PassThru
+          try {
+            Start-Sleep 8
+            $app.Refresh()
+            if ($app.HasExited) {throw "App exited early: $($app.ExitCode)"}
+            Write-Host "Process running. Window handle: $($app.MainWindowHandle)"
+          } finally { if (!$app.HasExited) { Stop-Process -Id $app.Id -Force } }
+          Move-Item "out/测试 路径/Aether.exe" out/Aether.exe
+          Copy-Item src-tauri/target/release/bundle/nsis/*.exe out/Aether-Setup.exe
+          Get-FileHash out/*.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content out/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aether-Windows-x64
+          path: |
+            out/*.exe
+            out/SHA256.txt
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cargo-lock
+          path: src-tauri/Cargo.lock
