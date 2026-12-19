@@ -301,3 +301,35 @@ fn confined_and_no_overwrite() {
     assert_ne!(a["path"], b["path"]);
     assert_eq!(read(dir, "outputs/报告.txt", 100).unwrap(), b"original");
 }
+
+#[tauri::command]
+pub fn dropped(path: String) -> Result<Value> {
+    use base64::Engine;
+    let p = Path::new(&path);
+    if clean(p)?.is_dir() {
+        root(&path)?;
+        return Ok(json!({"folder":path}));
+    }
+    let dir = root(p.parent().and_then(Path::to_str).ok_or("blocked")?)?;
+    let name = p.file_name().and_then(|s| s.to_str()).ok_or("blocked")?;
+    let ext = p
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "png" | "jpeg" | "jpg" | "webp") {
+        let data = read(&dir, name, 4194304)?;
+        let mime = if ext == "jpg" { "jpeg" } else { &ext };
+        return Ok(
+            json!({"image":format!("data:image/{mime};base64,{}",base64::engine::general_purpose::STANDARD.encode(data))}),
+        );
+    }
+    if !matches!(
+        ext.as_str(),
+        "txt" | "md" | "json" | "csv" | "xlsx" | "xml" | "log" | "ts" | "py" | "rs"
+    ) {
+        return Err("format".into());
+    }
+    let content = text(&dir, name)?;
+    Ok(json!({"text":format!("[{name}]\n{content}")}))
+}

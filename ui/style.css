@@ -749,3 +749,149 @@ footer {
     animation: none !important;
   }
 }
+
+.jobcard,
+.pref,
+.module {
+  display: block;
+  padding: 13px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+  margin: 10px 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.jobcard summary,
+.pref summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.jobcard details {
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.jobcard details summary {
+  font-weight: 400;
+}
+.jobcard small,
+.pref small,
+.jobcard strong {
+  display: block;
+  margin: 6px 0;
+}
+.jobcard strong {
+  color: var(--ok);
+}
+.wrap,
+.entry > .row {
+  flex-wrap: wrap;
+}
+.jobcard pre,
+.pref pre,
+.panel pre {
+  max-height: 255px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.approve {
+  border-left: 4px solid #bf8a24;
+  box-shadow: var(--shadow);
+}
+.approve b {
+  color: var(--danger);
+}
+.web-choice {
+  padding: 5px 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  max-width: 132px;
+}
+.tree {
+  display: grid;
+  max-height: 260px;
+  overflow: auto;
+  flex-shrink: 0;
+}
+.tree button {
+  justify-content: flex-start;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.usage {
+  font-size: 12px;
+  border-collapse: collapse;
+  margin-top: 10px;
+}
+.usage th,
+.usage td {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+}
+.usage td:first-child,
+.usage th:first-child {
+  text-align: left;
+}
+.pref {
+  margin: 0;
+  font-size: 13px;
+}
+.pref label {
+  margin: 9px 0;
+}
+.pref textarea {
+  margin: 8px 0;
+}
+.limits {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.module button {
+  white-space: nowrap;
+}
+.dropzone {
+  pointer-events: none;
+  backdrop-filter: blur(3px);
+}
+.dropzone h2 {
+  background: var(--surface);
+  color: var(--text);
+  padding: 36px;
+  border-radius: 12px;
+  border: 2px dashed var(--accent);
+}
+.panel > * {
+  flex-shrink: 0;
+}
+.refs {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .entry .row {
+    gap: 3px;
+  }
+  .entry .quiet {
+    font-size: 12px;
+  }
+  .entry .web-choice {
+    max-width: 86px;
+  }
+  .module .row {
+    flex-wrap: wrap;
+  }
+  .entry button {
+    padding: 6px;
+  }
+  .panel {
+    max-width: 95vw;
+  }
+}

@@ -59,7 +59,61 @@ try {
           case "configure":
             localStorage.ps = JSON.stringify([a.p]);
             break;
+          case "plugin:dialog|open":
+            return "C:/fixture";
+          case "dropped":
+            return { folder: a.path };
+          case "inspect":
+            return a.mode === "list"
+              ? [{ name: "01.csv", dir: false, size: 30 }]
+              : "sales";
+          case "journal":
+            return [];
+          case "decide":
+            window.resume(a.allow);
+            return;
           case "chat":
+            if (a.options.folder) {
+              window.agentPayload = { ...a, channel: null };
+              a.channel.onmessage({
+                log: {
+                  kind: "intent",
+                  time: Date.now(),
+                  round: 1,
+                  name: "summarize_csv",
+                },
+              });
+              a.channel.onmessage({
+                ask: {
+                  ticket: "t",
+                  action: "summarize",
+                  folder: a.options.folder,
+                  target: "https://sample.example",
+                  model: "a",
+                  detail: ["01.csv", "02.csv"],
+                },
+              });
+              const allow = await new Promise((r) => (window.resume = r));
+              a.channel.onmessage({ ask: null });
+              if (!allow) throw "denied";
+              a.channel.onmessage({
+                log: {
+                  kind: "artifact",
+                  time: Date.now(),
+                  round: 1,
+                  folder: a.options.folder,
+                  file: {
+                    path: "outputs/Sales.xlsx",
+                    verified: "xlsx",
+                    size: 2048,
+                    hash: "abc",
+                    total: 300,
+                    groups: 2,
+                  },
+                },
+              });
+              return { text: "Workbook" };
+            }
             calls.push(a.history);
             if (a.history.at(-1).text === "slow")
               return new Promise((_, reject) => (cancel = reject));
@@ -144,6 +198,60 @@ try {
   assert.equal(
     await page.evaluate(() => document.documentElement.scrollWidth),
     470,
+  );
+  await page.setViewportSize({ width: 1320, height: 810 });
+  await btn("Open folder").click();
+  await page.locator(".modal .primary").click();
+  await btn("01.csv").waitFor();
+  await btn("Settings").click();
+  await page.getByText("Prompt modules and preview", { exact: true }).click();
+  await page
+    .locator(".pref")
+    .first()
+    .locator("select")
+    .last()
+    .selectOption("custom");
+  await page
+    .locator(".pref")
+    .first()
+    .locator("textarea")
+    .last()
+    .fill("marker {{model}}");
+  await page.keyboard.press("Escape");
+  await send("Sum");
+  await btn("Deny").click();
+  await page
+    .getByText("Denied. Task stopped.", { exact: false })
+    .first()
+    .waitFor();
+  assert.equal(await page.locator("article strong").count(), 0);
+  await send("Try");
+  await btn("Allow").click();
+  await page.getByText("outputs/Sales.xlsx", { exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(() => window.agentPayload.prompt),
+    "marker a",
+  );
+  assert.equal(
+    await page.evaluate(() => window.agentPayload.options.search),
+    "",
+  );
+  await btn("Preview").click();
+  await page
+    .getByText("sales", { exact: true })
+    .first()
+    .waitFor()
+    .catch(async () => {
+      assert.ok(
+        (await page.locator("article").last().innerText()).includes("sales"),
+      );
+    });
+  if (process.env.SHOTS) await page.screenshot({ path: "../work.png" });
+  await page.waitForTimeout(250);
+  await page.reload();
+  await page.getByText("outputs/Sales.xlsx", { exact: true }).waitFor();
+  console.log(
+    "PASS: approval approve/deny, prompt substitution, web disabled, artifact preview and persistence (mock IPC)",
   );
   console.log(
     "PASS: wizard, three languages, middle reroll, both branch types, generate with draft, edit, original, rename, stop, reload, narrow view (mock IPC)",

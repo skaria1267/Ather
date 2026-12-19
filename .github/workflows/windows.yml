@@ -30,12 +30,7 @@ jobs:
       - run: npm test
       - name: Chat flow with simulated Tauri IPC
         run: node tests/branches.mjs
-      - run: cargo metadata --format-version 1 --manifest-path src-tauri/Cargo.toml > deps.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Updated-lock
-          path: src-tauri/Cargo.lock
-      - run: cargo test --release --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml
       - run: npm run tauri -- build --bundles nsis
       - name: Check Windows startup and package
         shell: pwsh
@@ -48,20 +43,62 @@ jobs:
             Start-Sleep 8
             $app.Refresh()
             if ($app.HasExited) {throw "App exited early: $($app.ExitCode)"}
+            if ($app.MainWindowHandle -eq 0) {throw "No main window"}
             Write-Host "Process running. Window handle: $($app.MainWindowHandle)"
           } finally { if (!$app.HasExited) { Stop-Process -Id $app.Id -Force } }
           Move-Item "out/测试 路径/Aether.exe" out/Aether.exe
           Copy-Item src-tauri/target/release/bundle/nsis/*.exe out/Aether-Setup.exe
           Get-FileHash out/*.exe | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content out/SHA256.txt
+      - name: Package standalone app, test data and optional browser bridge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path "out/销售 汇总","release","Aether-Browser/node_modules" -Force
+          Copy-Item samples/january.csv "out/销售 汇总/一月.csv"
+          Copy-Item samples/february.csv "out/销售 汇总/二月.csv"
+          Copy-Item TESTING.md out/
+          Copy-Item out/*.exe release/
+          Compress-Archive -Path "out/Aether.exe","out/销售 汇总","out/SHA256.txt","out/TESTING.md" -DestinationPath release/Aether-Windows-x64.zip
+          $node = (Get-Command node.exe).Source
+          Copy-Item $node Aether-Browser/node.exe
+          $version = node --version
+          Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$version/LICENSE" -OutFile Aether-Browser/NODE-LICENSE.txt
+          Copy-Item node_modules/playwright-core Aether-Browser/node_modules/ -Recurse
+          Copy-Item scripts/reader.cjs Aether-Browser/
+          node --check Aether-Browser/reader.cjs
+          if ($LASTEXITCODE) {throw "Browser bridge syntax error"}
+          Compress-Archive -Path Aether-Browser -DestinationPath release/Aether-Browser.zip
+          Get-ChildItem release -File | Get-FileHash | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content release/SHA256.txt
+          Copy-Item RELEASE.md release/
       - uses: actions/upload-artifact@v4
         with:
           name: Aether-Windows-x64
-          path: |
-            out/*.exe
-            out/SHA256.txt
+          path: release/
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish v0.2.0 preview')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          name: Cargo-lock
-          path: src-tauri/Cargo.lock
+          name: Aether-Windows-x64
+          path: files
+      - name: Publish tested preview and verify all assets
+        working-directory: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sed -i 's/\r$//' SHA256.txt
+          sha256sum -c SHA256.txt
+          gh release create v0.2.0 --target "$GITHUB_SHA" --prerelease --title 'Aether 0.2.0 · Windows x64 测试版' --notes-file RELEASE.md Aether.exe Aether-Setup.exe Aether-Windows-x64.zip Aether-Browser.zip SHA256.txt
+          gh release view v0.2.0 --json url,assets,isDraft,isPrerelease --jq '{url,isDraft,isPrerelease,assets:[.assets[].name]}'
+          gh release download v0.2.0 --dir verified
+          cd verified
+          sha256sum -c SHA256.txt

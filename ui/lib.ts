@@ -13,6 +13,8 @@ export type Provider = {
   cache: string;
 };
 export type Message = {
+  logs?: import("./work").Log[];
+  ask?: import("./work").Approval | null;
   role: string;
   text: string;
   image?: string;
@@ -27,6 +29,10 @@ export type Message = {
   ms?: number;
 };
 export type Thread = {
+  namingUsage?: Record<string, number>;
+  mode?: string;
+  search?: string;
+  rules?: string;
   id: string;
   title: string;
   source: "default" | "auto" | "manual";
@@ -43,6 +49,7 @@ export type Thread = {
   group: string;
 };
 export type Data = {
+  prefs?: import("./work").Prefs;
   lang: number;
   theme: number;
   auto: boolean;
@@ -168,10 +175,32 @@ export const errorText = (e: string, n: number) => {
     timeout: ["请求超时", "請求逾時", "Request timed out"],
     stopped: ["已停止", "已停止", "Stopped"],
     limit: ["已达到输出上限", "已達輸出上限", "Output limit reached"],
+    admin: [
+      "请以普通用户运行应用",
+      "請以一般使用者執行應用程式",
+      "Run without elevation",
+    ],
+    denied: ["已拒绝，任务停止", "已拒絕，工作停止", "Denied. Task stopped."],
+    blocked: ["权限或路径受限", "權限或路徑受限", "Permission or path blocked"],
+    conflict: [
+      "文件已变化或同名，请重新确认",
+      "檔案已變更或同名，請重新確認",
+      "Changed file or name conflict. Review before retrying.",
+    ],
+    missing: [
+      "未找到文件或所需组件",
+      "找不到檔案或所需元件",
+      "File or required component missing",
+    ],
+    office: [
+      "Office 导出失败，请先关闭相应程序",
+      "Office 匯出失敗，請先關閉對應程式",
+      "Office export failed. Close the corresponding app first.",
+    ],
     tool: [
-      "需要工具，当前版本无法执行",
-      "需要工具，目前版本無法執行",
-      "Tool execution is not available in this build",
+      "请在工作区启用对应工具",
+      "請在工作區啟用對應工具",
+      "Enable this tool in a workspace",
     ],
     format: ["响应格式不兼容", "回應格式不相容", "Unexpected response format"],
     image: [

@@ -619,3 +619,129 @@ fn paired_ids() {
     );
     assert!(definitions(&Options::default(), "chat").is_empty());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn sales_tool_over_http() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        sync::Mutex,
+        time::Duration,
+    };
+    for allowed in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("销售 汇总");
+        std::fs::create_dir(&path).unwrap();
+        for (month, rows) in [("一月", "甲,120\n乙,80"), ("二月", "甲,30\n乙,70")] {
+            std::fs::write(
+                path.join(format!("{month}.csv")),
+                format!("产品,金额\n{rows}"),
+            )
+            .unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = Provider {
+            id: "p".into(),
+            name: "mock".into(),
+            protocol: "chat".into(),
+            base: format!("http://{}", listener.local_addr().unwrap()),
+            auth: "none".into(),
+            header: String::new(),
+            models: vec!["m".into()],
+            stream: false,
+            raw: false,
+            cache: "default".into(),
+        };
+        let srv = std::thread::spawn(move || {
+            for turn in 0..if allowed { 2 } else { 1 } {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let mut r = BufReader::new(&socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert!(r.read_line(&mut headers).unwrap() > 0)
+                }
+                let len: usize = headers
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|h| h.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut bytes = vec![0; len];
+                r.read_exact(&mut bytes).unwrap();
+                let req: Value = serde_json::from_slice(&bytes).unwrap();
+                let args = json!({"paths":["一月.csv","二月.csv"],"group":"产品","amount":"金额","path":"销售汇总.xlsx"});
+                let call = json!({"id":"sale","type":"function","function":{"name":"summarize_csv","arguments":args.to_string()}});
+                let answer = if turn == 0 {
+                    assert!(!req.to_string().contains("甲,120"));
+                    assert!(req["tools"].to_string().contains("summarize_csv"));
+                    json!({"role":"assistant","content":null,"tool_calls":[call]})
+                } else {
+                    let reply = req["messages"].as_array().unwrap().last().unwrap();
+                    assert_eq!(reply["tool_call_id"], "sale");
+                    assert_eq!(
+                        serde_json::from_str::<Value>(s(&reply["content"])).unwrap()["total"],
+                        300.
+                    );
+                    json!({"role":"assistant","content":"done"})
+                };
+                let body = json!({"choices":[{"message":answer}]}).to_string();
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        super::init(&db).unwrap();
+        let store = Store {
+            db: Mutex::new(db),
+            pending: Mutex::default(),
+            runs: Mutex::default(),
+        };
+        let opts = Options {
+            thread: "T".into(),
+            folder: path.to_string_lossy().into(),
+            rounds: 3,
+            mode: "auto".into(),
+            ..Default::default()
+        };
+        let run = execute(
+            &store,
+            "test",
+            p,
+            "".into(),
+            "m".into(),
+            vec![Msg {
+                role: "user".into(),
+                text: "汇总".into(),
+                image: String::new(),
+            }],
+            "".into(),
+            Channel::new(|_| Ok(())),
+            opts,
+        );
+        let approve = async {
+            loop {
+                if let Some(tx) = store.pending.lock().unwrap().remove("test:1") {
+                    tx.send(allowed).unwrap();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await
+            }
+        };
+        let result = tokio::time::timeout(Duration::from_secs(12), async {
+            tokio::join!(run, approve)
+        })
+        .await
+        .unwrap()
+        .0;
+        srv.join().unwrap();
+        if allowed {
+            assert_eq!(result.unwrap()["text"], "done")
+        } else {
+            assert_eq!(result.unwrap_err(), "denied")
+        }
+        assert_eq!(path.join("outputs/销售汇总.xlsx").exists(), allowed);
+    }
+}

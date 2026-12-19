@@ -1,3 +1,14 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import {
+  ApprovalCard,
+  Trail,
+  Panel,
+  Usage,
+  Preferences,
+  assemble,
+  options as taskOptions,
+  Log,
+} from "./work";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -76,6 +87,9 @@ function App() {
     [left, collapse] = useState(false),
     [right, panel] = useState(false),
     [dir, directory] = useState("");
+  const [dropping, drop] = useState(false),
+    [queue, queueFolders] = useState<string[]>([]);
+  const latest = useRef({} as { current?: Thread; lang: number });
   const input = useRef<HTMLTextAreaElement>(null),
     picture = useRef<HTMLInputElement>(null),
     timer = useRef<any>(0),
@@ -88,6 +102,7 @@ function App() {
     t = L(lang),
     c = d.threads.find((x) => x.id === d.current),
     p = ps.find((x) => x.id === c?.provider && x.models.includes(c.model));
+  latest.current = { current: c, lang };
   const variants = d.threads.filter((x) => x.group === c?.group && !x.trash),
     index = variants.findIndex((x) => x.id === c?.id);
   const title = (x: Thread) => x.title || t("新建聊天", "新增對話", "New chat");
@@ -131,6 +146,7 @@ function App() {
     provider = ps.find((a) => a.id === d.defaultId) || ps[0],
   ) {
     add(create(provider, folder));
+    if (folder) panel(window.innerWidth >= 960);
   }
   function settingsPage() {
     show("settings");
@@ -171,7 +187,11 @@ function App() {
       )
     )
       return;
-    patch(c.id, { provider: a.id, model: m });
+    patch(c.id, {
+      provider: a.id,
+      model: m,
+      ...(c.provider !== a.id ? { rules: "", search: "" } : {}),
+    });
     show("");
   }
   function stop() {
@@ -247,6 +267,113 @@ function App() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
+  useEffect(() => {
+    if (!(window as any).__TAURI_INTERNALS__?.metadata) return;
+    let gone = false;
+    const registration = getCurrentWebview().onDragDropEvent(async (e) => {
+      if (gone) return;
+      drop(e.payload.type === "enter" || e.payload.type === "over");
+      if (e.payload.type !== "drop") return;
+      const folders: string[] = [];
+      const { current, lang } = latest.current;
+      for (const path of e.payload.paths) {
+        try {
+          const v = await invoke<{
+            folder?: string;
+            image?: string;
+            text?: string;
+          }>("dropped", { path });
+          if (v.folder) folders.push(v.folder);
+          else if (current && v.image) patch(current.id, { image: v.image });
+          else if (current && v.text)
+            set((d) => ({
+              ...d,
+              threads: d.threads.map((a) =>
+                a.id === current.id
+                  ? { ...a, draft: a.draft + "\n" + v.text }
+                  : a,
+              ),
+            }));
+        } catch (err) {
+          toast(errorText(String(err), lang));
+        }
+      }
+      if (folders.length) {
+        directory(folders[0]);
+        queueFolders(folders.slice(1));
+        show("folder");
+      } else {
+        show("");
+      }
+    });
+    return () => {
+      gone = true;
+      registration.then((fn) => fn());
+    };
+  }, []);
+  function confirmDir(yes: boolean) {
+    if (yes) start(dir);
+    else show("");
+    if (queue.length) {
+      directory(queue[0]);
+      queueFolders(queue.slice(1));
+      show("folder");
+    }
+  }
+  async function nameChat(x: Thread, first: Message) {
+    if (
+      !d.prefs?.naming ||
+      x.folder ||
+      x.source === "manual" ||
+      !first.text.trim() ||
+      x.messages.length !== 1
+    )
+      return;
+    try {
+      const [provider, model] = d.prefs.namer
+        ? JSON.parse(d.prefs.namer)
+        : [x.provider, x.model];
+      const source = ps.find(
+        (a) => a.id === provider && a.models.includes(model),
+      );
+      if (!source) return;
+      if (
+        provider !== x.provider &&
+        !confirm(
+          t(
+            "将首条文字发送至命名模型",
+            "將首則文字傳送至命名模型",
+            "Send first message text for naming to",
+          ) +
+            " " +
+            source.base +
+            " ?",
+        )
+      )
+        return;
+      const result = await invoke<{
+        text: string;
+        usage?: Record<string, number>;
+      }>("title_request", {
+        provider,
+        model,
+        text: Array.from(first.text).slice(0, 500).join(""),
+      });
+      const name = clean(
+        result.text.replace(/^[\s"‘“'「]+|[\s"’”'」。.]+$/g, ""),
+        30,
+      );
+      if (name)
+        set((d) => ({
+          ...d,
+          threads: d.threads.map((a) =>
+            a.id === x.id && a.source !== "manual"
+              ? { ...a, title: name, source: "auto", namingUsage: result.usage }
+              : a,
+          ),
+        }));
+    } catch {}
+  }
   function commit(x: Thread, raw: string) {
     const s = clean(raw, 80);
     renaming("");
@@ -287,6 +414,35 @@ function App() {
     keepDraft = false,
   ) {
     if (sending.current || !p) return;
+    if (base.search === "native" && p.protocol === "chat") {
+      toast(
+        t(
+          "此协议请选择 SearXNG",
+          "此協定請選 SearXNG",
+          "Choose SearXNG for Chat Completions",
+        ),
+      );
+      return;
+    }
+    if (base.search === "searx" && !d.prefs?.endpoint) {
+      settingsPage();
+      return;
+    }
+    if (
+      base.folder &&
+      assemble(d, base).includes(base.folder) &&
+      !confirm(
+        t(
+          "发送工作区完整路径至",
+          "傳送工作區完整路徑至",
+          "Include full workspace path for",
+        ) +
+          " " +
+          p.base +
+          " ?",
+      )
+    )
+      return;
     sending.current = true;
     follow.current = true;
     const thread = asBranch ? branch(base, history.length) : base;
@@ -298,14 +454,14 @@ function App() {
       messages: history,
       updated: Date.now(),
     };
-    if (d.auto && x.source === "default" && first) {
+    if ((d.auto || d.prefs?.naming) && x.source === "default" && first) {
       x.title = autoTitle(first.text) || t("图片", "圖片", "Image");
       x.source = "auto";
     }
     if (asBranch) add(x);
     else patch(x.id, x);
     const id = uuid(),
-      channel = new Channel<Partial<Message>>(),
+      channel = new Channel<Partial<Message> & { log?: Log }>(),
       startTime = Date.now();
     let msg: Message = {
       role: "assistant",
@@ -316,7 +472,8 @@ function App() {
     };
     running({ id, thread: x.id, msg });
     channel.onmessage = (v) => {
-      msg = { ...msg, ...v };
+      if (v.log) msg = { ...msg, logs: [...(msg.logs || []), v.log] };
+      else msg = { ...msg, ...v };
       running((old) => (old?.id === id ? { id, thread: x.id, msg } : old));
     };
     try {
@@ -327,16 +484,21 @@ function App() {
         history: history
           .filter((m) => !m.error && (m.text || m.image))
           .map((m) => ({ role: m.role, text: m.text, image: m.image || "" })),
-        prompt: d.prompt,
+        options: taskOptions(d, x),
+        prompt: assemble(d, x),
         plain,
         channel,
       });
       msg = { ...msg, ...result };
+      if (!asBranch) void nameChat(x, first);
     } catch (e) {
       msg = { ...msg, error: String(e) };
     } finally {
       patch(x.id, {
-        messages: [...history, { ...msg, ms: Date.now() - startTime }],
+        messages: [
+          ...history,
+          { ...msg, ask: null, ms: Date.now() - startTime },
+        ],
       });
       running(undefined);
       sending.current = false;
@@ -395,6 +557,8 @@ function App() {
     try {
       const path = await open({ directory: true, multiple: false });
       if (path) {
+        await invoke("dropped", { path });
+        queueFolders([]);
         directory(path);
         show("folder");
       }
@@ -669,7 +833,10 @@ function App() {
                 <>
                   <button className="status" onClick={() => select(run.thread)}>
                     <i className="dot" />
-                    {t("运行中", "執行中", "Running")}
+                    {run.msg.ask
+                      ? t("等待授权", "等候授權", "Approval needed")
+                      : t("运行中", "執行中", "Running")}{" "}
+                    {run.msg.logs?.at(-1)?.round}
                   </button>
                   <button className="red" onClick={stop}>
                     <Icon name="Square" />
@@ -766,7 +933,18 @@ function App() {
                           dangerouslySetInnerHTML={{ __html: md(m.text) }}
                         />
                       )}
-                      {live && !m.text && (
+                      {!!m.logs?.length && (
+                        <Trail logs={m.logs} t={t} fail={fail} />
+                      )}
+                      {live && m.ask && (
+                        <ApprovalCard
+                          key={m.ask.ticket}
+                          ask={m.ask}
+                          t={t}
+                          fail={fail}
+                        />
+                      )}
+                      {live && !m.text && !m.ask && (
                         <span className="busy">
                           {t("等待回复…", "等候回覆…", "Waiting for a reply…")}
                         </span>
@@ -898,6 +1076,53 @@ function App() {
                     t("添加图片", "新增圖片", "Add image"),
                     () => picture.current?.click(),
                   )}
+                  <select
+                    className="web-choice"
+                    aria-label={t("联网", "連網", "Web")}
+                    disabled={!!run}
+                    value={c.search || ""}
+                    onChange={(e) => {
+                      const search = e.target.value;
+                      if (
+                        !search ||
+                        confirm(
+                          t(
+                            "允许本会话联网检索，可能计费。服务为",
+                            "允許此對話連網搜尋，可能計費。服務為",
+                            "Allow web access for this chat. Charges may apply. Service",
+                          ) +
+                            " " +
+                            (search === "native"
+                              ? p?.base
+                              : d.prefs?.endpoint || "SearXNG") +
+                            " ?",
+                        )
+                      )
+                        patch(c.id, { search });
+                    }}
+                  >
+                    <option value="">{t("联网关", "連網關", "Web off")}</option>
+                    <option value="native" disabled={p?.protocol === "chat"}>
+                      {t("原生搜索", "原生搜尋", "Native web")}
+                    </option>
+                    <option value="searx">SearXNG</option>
+                  </select>
+                  {c.folder && (
+                    <select
+                      className="web-choice"
+                      disabled={!!run}
+                      aria-label={t("权限", "權限", "Permissions")}
+                      value={c.mode || "auto"}
+                      onChange={(e) => patch(c.id, { mode: e.target.value })}
+                    >
+                      <option value="auto">
+                        {t("工作区自动", "工作區自動", "Auto")}
+                      </option>
+                      <option value="read">
+                        {t("只读", "唯讀", "Read only")}
+                      </option>
+                    </select>
+                  )}
                   <button className="quiet" onClick={settingsPage}>
                     <Icon name="Settings2" />
                     {t("提示词", "提示詞", "Prompt")}
@@ -931,10 +1156,21 @@ function App() {
               <p>{title(c)}</p>
               <small>{c.folder}</small>
               {c.folder && (
-                <button onClick={() => patch(c.id, { folder: "" })}>
+                <button
+                  disabled={!!run}
+                  onClick={() => patch(c.id, { folder: "", rules: "" })}
+                >
                   {t("移除关联", "移除關聯", "Unlink folder")}
                 </button>
               )}
+              <Panel
+                c={c}
+                key={c.id + c.folder}
+                busy={currentRun}
+                lang={lang}
+                fail={fail}
+                patch={(v) => patch(c.id, v)}
+              />
               <h3>{t("分支", "分支", "Branches")}</h3>
               {variants.map((x, i) => (
                 <button
@@ -945,6 +1181,7 @@ function App() {
                   {i + 1}. {title(x)}
                 </button>
               ))}
+              <Usage c={c} t={t} />{" "}
               <h3>{t("最近一轮用量", "最近一輪用量", "Last request usage")}</h3>
               <pre>
                 {JSON.stringify(
@@ -990,12 +1227,13 @@ function App() {
                   <p>{dir}</p>
                   <small>
                     {t(
-                      "此版本仅关联会话，不读取或上传文件。",
-                      "此版本僅關聯對話，不讀取或上傳檔案。",
-                      "This build only links the chat. No files are read or uploaded.",
+                      "仅索引名称和大小。模型可列出文件，发送内容前会另行确认。自动模式可在 outputs 新建文件。",
+                      "僅索引名稱和大小。模型可列出檔案，傳送內容前會再確認。自動模式可在 outputs 新增檔案。",
+                      "The model may list names and sizes. Sending content requires approval. Auto mode can create new files in outputs.",
                     )}
                   </small>
-                  <button className="primary" onClick={() => start(dir)}>
+                  <button onClick={() => confirmDir(false)}>{cancel}</button>
+                  <button className="primary" onClick={() => confirmDir(true)}>
                     {label}
                   </button>
                 </>
@@ -1067,6 +1305,13 @@ function App() {
                     <Icon name="Plus" />
                     {connect}
                   </button>
+                  <Preferences
+                    d={d}
+                    c={c}
+                    ps={ps}
+                    fail={fail}
+                    update={update}
+                  />{" "}
                   <h3>{t("会话命名", "對話命名", "Chat titles")}</h3>
                   <label className="row">
                     <input
@@ -1188,6 +1433,18 @@ function App() {
               )}
             </section>
           )}
+        </div>
+      )}
+      {dropping && (
+        <div className="overlay dropzone">
+          <h2>
+            <Icon name="Folder" size={32} />
+            {t(
+              "松开以打开文件夹或附加文件",
+              "放開以開啟資料夾或附加檔案",
+              "Drop a folder or attach a file",
+            )}
+          </h2>
         </div>
       )}
       {notice && (

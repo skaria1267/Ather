@@ -249,6 +249,8 @@ fn main() {
             chat,
             stop,
             files::inspect,
+            files::dropped,
+            title_request,
             agent::decide,
             agent::journal,
             host::scan_apps,
@@ -278,4 +280,31 @@ mod tests {
         assert_ne!(data, b"test-value");
         assert_eq!(secret::decrypt(&data).unwrap(), "test-value");
     }
+}
+
+#[tauri::command]
+async fn title_request(
+    store: State<'_, Store>,
+    provider: String,
+    model: String,
+    text: String,
+) -> Result<Value> {
+    let (mut p, _) = store.read(&provider)?;
+    if !p.models.contains(&model) || text.chars().count() > 500 {
+        return Err("config".into());
+    }
+    let key = store.key(&p, String::new())?;
+    p.cache = "default".into();
+    let url = network::endpoints(&p)?.0;
+    let mut body=network::payload(&p,model,vec![Msg{role:"user".into(),text,image:String::new()}],"Summarize the subject in the same language in at most 16 characters. Output only the title.".into(),false)?;
+    body[if p.protocol == "responses" {
+        "max_output_tokens"
+    } else {
+        "max_tokens"
+    }] = json!(32);
+    let response = network::request(network::client(15)?.post(url).json(&body), &p, &key).await?;
+    let mut reply = network::Reply::default();
+    reply.accept(&network::bounded_json(response).await?)?;
+    let v = reply.snapshot();
+    Ok(json!({"text":v["text"],"usage":v["usage"]}))
 }
