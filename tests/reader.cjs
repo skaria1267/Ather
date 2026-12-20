@@ -16,6 +16,9 @@ if (!scenario) {
     ["mixed", "links", "address"],
     ["public", "dns_check", "public-ipv4"],
     ["public", "read", "launch"],
+    ["connection", "read", "connection"],
+    ["tls", "links", "tls"],
+    ["redirect", "read", "redirect"],
   ];
   if (process.env.TEST_BRIDGE) {
     for (const browser of ["msedge", "chrome"]) {
@@ -77,6 +80,35 @@ if (!scenario) {
   };
   const launch = chromium.launchPersistentContext.bind(chromium);
   chromium.launchPersistentContext = async (dir, opts) => {
+    if (["connection", "tls", "redirect"].includes(scenario)) {
+      const page = {
+        on(_, fn) {
+          this.handler = fn;
+        },
+        off() {},
+        isClosed: () => false,
+        mainFrame: () => page,
+        goto: async () => {
+          if (scenario === "redirect")
+            page.handler({
+              isNavigationRequest: () => true,
+              frame: () => page,
+              url: () => "https://other.example/private-marker",
+            });
+          throw Error(
+            scenario === "tls"
+              ? "net::ERR_CERT_AUTHORITY_INVALID private-marker"
+              : "net::ERR_CONNECTION_RESET private-marker",
+          );
+        },
+      };
+      return {
+        pages: () => [page],
+        route: async () => {},
+        routeWebSocket: async () => {},
+        close: async () => {},
+      };
+    }
     if (!realBrowser) {
       if (scenario !== "public" || action === "dns_check") process.exit(92);
       throw Error("private-marker");

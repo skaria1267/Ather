@@ -192,6 +192,20 @@ async function run() {
         if (redirected) failure = "browser_redirect";
         else if (e?.name === "TimeoutError") failure = "browser_timeout";
         else if (page.isClosed()) failure = "browser_closed";
+        else if (failure === "browser_navigation") {
+          const message = String(e?.message || "");
+          if (/net::ERR_(CERT_|SSL_)/.test(message)) failure = "browser_tls";
+          else if (
+            /net::ERR_(CONNECTION_|NETWORK_|INTERNET_|ADDRESS_|TIMED_OUT)/.test(
+              message,
+            )
+          )
+            failure = "browser_connection";
+          else if (/net::ERR_(NAME_NOT_RESOLVED|DNS_)/.test(message))
+            failure = "browser_resolve";
+          else if (/net::ERR_(BLOCKED_|ACCESS_DENIED)/.test(message))
+            failure = "browser_policy";
+        }
         throw e;
       } finally {
         page.off("request", onRequest);

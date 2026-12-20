@@ -434,14 +434,30 @@ try {
     };
   });
   const atBottom = () =>
-    page.waitForFunction(() => {
-      const el = document.querySelector(".messages");
-      return (
-        el.scrollHeight > el.clientHeight &&
-        el.scrollHeight - el.clientHeight - el.scrollTop <= 2 &&
-        !document.querySelector(".jump")
-      );
-    });
+    page
+      .waitForFunction(() => {
+        const el = document.querySelector(".messages");
+        return (
+          el.scrollHeight > el.clientHeight &&
+          el.scrollHeight - el.clientHeight - el.scrollTop <= 2 &&
+          !document.querySelector(".jump")
+        );
+      })
+      .catch(async (e) => {
+        console.log(
+          "Feed geometry",
+          await page.locator(".messages").evaluate((el) => ({
+            height: el.clientHeight,
+            width: el.clientWidth,
+            offset: el.scrollTop,
+            total: el.scrollHeight,
+            jump: !!document.querySelector(".jump"),
+            articles: el.querySelectorAll("article").length,
+            viewport: [innerWidth, innerHeight],
+          })),
+        );
+        throw e;
+      });
   for (let i = 0; i < 3; i++) {
     await send("turn " + i);
     await page.waitForFunction(() => !!window.finish);

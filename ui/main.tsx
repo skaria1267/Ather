@@ -126,7 +126,7 @@ function App() {
     timer = useRef<any>(0),
     undo = useRef<(() => void) | null>(null),
     follow = useRef(true),
-    pinnedTop = useRef(0),
+    lastViewport = useRef({ width: 0, height: 0, scrollHeight: 0 }),
     list = useRef<HTMLDivElement>(null),
     saveQueue = useRef(Promise.resolve()),
     sending = useRef(false);
@@ -386,9 +386,16 @@ function App() {
     const el = list.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
-      pinnedTop.current = el.scrollTop;
+      rememberViewport(el);
     }
     moreBelow(false);
+  }
+  function rememberViewport(el: HTMLDivElement) {
+    lastViewport.current = {
+      width: el.clientWidth,
+      height: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+    };
   }
   function atEnd(el: HTMLDivElement) {
     // WebView2 can report fractional scroll offsets at non-integer DPI.
@@ -398,16 +405,30 @@ function App() {
     const el = list.current;
     if (!el) return;
     latestMessage();
-    const observer = new ResizeObserver(() => {
+    const sync = () => {
       if (follow.current) latestMessage();
       else {
+        rememberViewport(el);
         follow.current = atEnd(el);
         moreBelow(!follow.current);
       }
-    });
+    };
+    const observer = new ResizeObserver(sync);
     observer.observe(el);
     observer.observe(el.querySelector(".column")!);
-    return () => observer.disconnect();
+    // Chromium can report a clamped offset while a resize is still being laid out.
+    // Recheck after layout without changing a reader's manual scroll position.
+    let frame = 0;
+    const resized = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(sync);
+    };
+    window.addEventListener("resize", resized);
+    return () => {
+      window.removeEventListener("resize", resized);
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [c?.id, loaded, layer === "welcome"]);
   React.useLayoutEffect(() => {
     if (follow.current) latestMessage();
@@ -1454,20 +1475,19 @@ function App() {
                 aria-busy={currentRun}
                 onScroll={(e) => {
                   const el = e.currentTarget;
-                  // A jump can emit its scroll event after the viewport shrinks but
-                  // before ResizeObserver runs. The offset hasn't moved up in that case.
-                  const bottom = atEnd(el);
+                  const prev = lastViewport.current;
                   if (
-                    !bottom &&
                     follow.current &&
-                    el.scrollTop >= pinnedTop.current
+                    (el.clientWidth !== prev.width ||
+                      el.clientHeight !== prev.height ||
+                      el.scrollHeight !== prev.scrollHeight)
                   ) {
                     latestMessage();
                     return;
                   }
-                  follow.current = bottom;
-                  if (bottom) pinnedTop.current = el.scrollTop;
-                  moreBelow(!bottom);
+                  rememberViewport(el);
+                  follow.current = atEnd(el);
+                  moreBelow(!follow.current);
                 }}
               >
                 {!messages.length && (

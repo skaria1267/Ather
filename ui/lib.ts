@@ -234,6 +234,26 @@ export const errorText = (e: string, n: number) => {
       "瀏覽器已啟動，自動化連線失敗。請檢查瀏覽器版本與原則。",
       "Browser started but automation failed. Check browser version and policy.",
     ],
+    browser_tls: [
+      "浏览器已启动，站点的证书或 TLS 连接失败。请核对地址和系统时间。",
+      "瀏覽器已啟動，網站憑證或 TLS 連線失敗。請核對網址及系統時間。",
+      "Browser started. Check the site certificate, URL and system clock.",
+    ],
+    browser_connection: [
+      "浏览器已启动，但无法直接连接目标站点。独立窗口不使用系统 HTTP 代理。",
+      "瀏覽器已啟動，但無法直接連線到網站。獨立視窗不使用系統 HTTP 代理。",
+      "Browser started but the direct connection failed. This window does not use the system HTTP proxy.",
+    ],
+    browser_resolve: [
+      "浏览器已启动，但页面加载时无法解析域名。请核实最终站点是否改变。",
+      "瀏覽器已啟動，但載入頁面時無法解析網域。請核對最終網站是否改變。",
+      "Browser started but hostname resolution failed during navigation. Verify the final site.",
+    ],
+    browser_policy: [
+      "浏览器已启动，访问被浏览器或系统策略阻止。请核对目标网站的访问权限。",
+      "瀏覽器已啟動，存取遭瀏覽器或系統原則阻擋。請核對網站的存取權限。",
+      "Browser started. Browser or system policy denied access to the site.",
+    ],
     browser_navigation: [
       "浏览器已启动，页面加载失败。请检查网络、证书和目标网址。",
       "瀏覽器已啟動，頁面載入失敗。請檢查網路、憑證與目標網址。",
