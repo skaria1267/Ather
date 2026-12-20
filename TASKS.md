@@ -2,29 +2,30 @@
 
 ## 2026-12-20 开发分支
 
-当前可下载的是 [v0.2.0](https://github.com/skaria1267/Ather/releases/tag/v0.2.0)。下列新增功能已写入 main，未作为新版 EXE 发布。按项目所有者要求暂停测试与打包。本表记录源码进度，阶段验收仍开放。
+[发布记录](https://github.com/skaria1267/Ather/releases) · [Windows 构建](https://github.com/skaria1267/Ather/actions/workflows/windows.yml)。请使用 1.0.0-rc.2 或更高版本体验手动压缩。以下区分代码进度、自动检查和仍待实机验收的能力。
 
 | 阶段 | 已写入源码 | 仍需完成或确认 |
 | --- | --- | --- |
 | M0 / M1 | Tauri 2、SQLite、三语侧栏、主题、向导、标题编辑、任意用户或助手消息分支、换模型重答、历史与回收站 | 在 Windows 验证更新后的向导、密钥迁移、中文路径和缩放 |
-| M2 | 三协议流式工具、图片、推理显示、缓存控制、计费估算、能力探测、预设、项目规则差异、请求预览、跨供应商确认、按模型设置历史预算并审阅摘录 | 目前使用本地摘录和估算值。跨轮未完整保留供应商私有工具上下文。仍需完善语义摘要、特殊协议兼容和真实缓存验收 |
+| M2 | 三协议流式工具、图片、推理显示、缓存控制、计费估算、能力探测、预设、项目规则差异、请求预览、跨供应商确认、按模型设置历史预算、手动压缩及可选模型摘要 | Token 用量预估未覆盖工具与系统提示。跨轮未完整保留供应商私有工具上下文。待验证特殊协议兼容、摘要保真度和真实缓存 |
 | M3 | 目录分组、按项目与供应商授权、预览、任务时间线、内置文档生成、交付、快照、冲突检查与撤销 | 加强目录联接竞态防护、并发写入与崩溃后核对，完成实际拖放和重启验收 |
-| M4 | PowerShell 逐条审批、实时输出、单独授权回传、停止、原生搜索与 SearXNG、预算和中断提示 | 宿主机命令没有文件系统或网络沙箱。中断后需人工核实，不自动重放提交。待完善多步恢复与去重 |
-| M5 | 可选 Office 副本、模板、修订及导出，Edge / Chrome 可见窗口、截图、有限下载、受限表单提交 | Office 仅支持特定操作，需完善弹窗接管、页面边界核对。浏览器仅限受控同源操作，尚无通用登录会话接管。需安装与未安装实机验收 |
-| M6 | Windows Actions、安装包与免安装包、校验值、可选组件和发布流程 | 新候选版未生成。待恢复验证后完成升级卸载、干净 Windows 11 x64 实机核验及发布。未签名 |
+| M4 | PowerShell 逐条审批、实时输出、单独授权回传、停止、原生搜索与 SearXNG、预算、部分回复持久化及文件恢复 | 宿主机命令没有文件系统或网络沙箱。中断后需人工核实，不自动重放提交。仅对受支持的文件操作提供有记录的恢复，需继续做断电与文件竞态验证 |
+| M5 | 可选 Office 副本、模板、修订及导出，Edge / Chrome 可见窗口、截图、PDF 下载、受限表单提交和接管 | Office 仅支持特定操作，弹窗及幻灯片文字边界仍需真实 Office 验收。浏览器接管仅限同源，无法跨站单点登录。需在已安装和未安装组件的环境下验收 |
+| M6 | Windows Actions、安装包与免安装包、校验值、可选组件和发布流程 | 云端已验证升级与卸载，仍需干净 Windows 11 x64 普通用户和高分屏人工核验。未签名 |
 
 ## 最近改动
 
 - 界面与会话涉及 `ui/main.tsx`、`ui/organize.tsx`、`ui/wizard.tsx`、`ui/work.tsx`、`ui/controls.tsx`、`ui/data.tsx`、`ui/preview.tsx`、`ui/lib.ts` 和 `ui/style.css`。历史预算可按模型覆盖，固定消息保护所属问答对，超限时先确认摘录和数据去向。
 - `src-tauri/src/credentials.rs`、`storage.rs` 和 `main.rs` 负责临时加密凭据、数据迁移与 IPC。临时句柄绑定连接配置，20 分钟后不能再使用。聊天和文件内容不由 DPAPI 加密。
 - `config.rs`、`network.rs`、`wire.rs` 和 `agent.rs` 涉及请求、流式解析、用量与工具执行。`files.rs`、`changes.rs`、`preview.rs`、`host.rs`、`src-tauri/office.ps1` 和 `scripts/reader.cjs` 涉及权限、交付和应用联动。
-- 同步了 `tests/branches.mjs` 的模拟 IPC 及安装流程脚本。最近一轮只编辑、格式化并提交源码与说明，使用 `git diff --stat`、`node_modules/.bin/prettier --write` 和 GitHub 提交接口，提交标注 `[skip ci]`。没有执行新测试、安装或发版。
+- `src-tauri/src/resume.rs` 按原任务关联后续尝试。中断后先比对供应商、模型、目录与文件哈希。保留待核实操作，已记录的相同写入复用已有文件。新写入逐项确认。宿主机命令与网页提交不会在恢复模式重放。
+- `scripts/install-test.ps1` 在同一 Windows runner 比较从 0.2.0 升级和全新安装的程序哈希，避免依赖安装器内部文件名。版本号和构建入口见 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、锁文件和 `.github/workflows/windows.yml`。
 
-## 暂停前的记录及后续顺序
+## 候选版记录
 
-1. [早期 Windows 构建](https://github.com/skaria1267/Ather/actions/runs/50531989112) 的安装后 EXE 比较失败。已修改 `scripts/install-test.ps1`，改用安装器内的有效载荷作为对照，待复验。
-2. [暂停前一次 Windows 构建](https://github.com/skaria1267/Ather/actions/runs/50532975040) 的 Rust 用例 20 项通过，1 项失败。目录联接样例在创建联接时失败，未到达越界断言。创建命令已调整，仍需复验。结果只适用于当时提交。
-3. 恢复验证后，先在 GitHub Actions 运行 [README 中的构建步骤](README.md#开发验证)，再按 [验收指南](TESTING.md) 分开记录模拟、标准用户 Windows、真实供应商和 Office 结果。发布前确认新包和对应提交一致。
+- [rc.1 构建与发布](https://github.com/skaria1267/Ather/actions/runs/50572518333) 对应 70fd6d9。22 项 Rust 用例通过，包含文件联接与重复写入核对。模拟 IPC 流程、Windows 启动、升级、卸载与新装哈希对照通过，发布后重新下载校验产物。不是实际用户 API、桌面 Office 或登录网站的操作记录。
+- [rc.2 构建与发布](https://github.com/skaria1267/Ather/actions/runs/50572900979) 对应 706b924。新增聊天工具栏手动压缩、按轮选取、保存至当前分支、恢复原上下文和三语显示。云端工作区执行 `npm test`、`node tests/branches.mjs` 通过，新增用例检查无预算手动压缩、草稿、重载、实际模拟请求、固定消息与恢复。Windows 的 22 项 Rust 用例、模拟界面、启动及安装升级卸载均通过。发布作业重新下载四个文件并核对了 SHA-256。[下载 rc.2](https://github.com/skaria1267/Ather/releases/tag/v1.0.0-rc.2)。
+- 下一步按 [验收指南](TESTING.md) 在实体 Windows 电脑检查真实模型、模板、登录站点和高分屏。检查工具返回、实际文件、页面预览与人工审批是否一致。签名留待所有者决定。
 
 ## 历史版 0.2.0 实测记录
 
