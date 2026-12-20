@@ -332,6 +332,13 @@ async fn chat(
                         | "web_url"
                         | "web_domain"
                         | "web_network"
+                        | "web_virtual"
+                        | "browser_dns"
+                        | "browser_virtual"
+                        | "browser_address"
+                        | "browser_launch"
+                        | "browser_component"
+                        | "browser_control"
                         | "web_redirect"
                         | "browser_config"
                         | "browser_missing"
@@ -413,6 +420,7 @@ fn main() {
             agent::decide,
             agent::journal,
             host::scan_apps,
+            host::browser_dns_check,
             host::app_status,
             files::artifact
         ])

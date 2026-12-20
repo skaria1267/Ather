@@ -192,7 +192,93 @@ export const protocols: Record<string, string> = {
 };
 export const errorText = (e: string, n: number) => {
   if (e.startsWith("HTTP 429 ")) e = "HTTP 429";
+  if (e === "web_virtual") e = "browser_virtual";
   const rows: Record<string, string[]> = {
+    browser_virtual: [
+      "DNS 返回 198.18 或 198.19 开头的虚拟地址，访问已停止。若使用 Clash，请将目标域名加入 Fake-IP 排除列表并重新检查。",
+      "DNS 傳回 198.18 或 198.19 開頭的虛擬位址，已停止存取。若使用 Clash，請將目標網域加入 Fake-IP 排除清單後再檢查。",
+      "DNS returned a 198.18 or 198.19 reserved address. If using Clash, exclude this domain from Fake-IP and check again.",
+    ],
+    browser_domain: [
+      "请只填域名，例如 www.bing.com。",
+      "請只填網域，例如 www.bing.com。",
+      "Enter a domain only, such as www.bing.com.",
+    ],
+    browser_dns: [
+      "无法解析目标的 IPv4 地址，尚未启动浏览器。请检查 DNS。",
+      "無法解析目標 IPv4 位址，尚未啟動瀏覽器。請檢查 DNS。",
+      "IPv4 lookup failed before browser launch. Check DNS.",
+    ],
+    browser_address: [
+      "地址受限或解析到非公网地址，已阻止访问。",
+      "位址受限或解析至非公網位址，已阻止存取。",
+      "Restricted URL or non-public DNS result. Access blocked.",
+    ],
+    browser_legacy: [
+      "浏览器组件版本较旧，无法定位错误。请同步更新 EXE 旁的 Aether-Browser 文件夹。",
+      "瀏覽器元件版本較舊，無法定位錯誤。請同步更新 EXE 旁的 Aether-Browser 資料夾。",
+      "Old companion lacks diagnostics. Update the Aether-Browser folder beside the EXE.",
+    ],
+    browser_component: [
+      "浏览器组件加载失败，请重新完整解压便携包。",
+      "瀏覽器元件載入失敗，請重新完整解壓便攜包。",
+      "Browser component did not load. Extract the complete portable ZIP.",
+    ],
+    browser_launch: [
+      "独立浏览器启动失败。请在本地应用中核对程序路径并检查联动。",
+      "獨立瀏覽器啟動失敗。請在本機應用中核對程式路徑並檢查整合。",
+      "Browser launch failed. Verify its executable and check integration in Local apps.",
+    ],
+    browser_control: [
+      "浏览器已启动，自动化连接失败。请检查浏览器版本与策略。",
+      "瀏覽器已啟動，自動化連線失敗。請檢查瀏覽器版本與原則。",
+      "Browser started but automation failed. Check browser version and policy.",
+    ],
+    browser_navigation: [
+      "浏览器已启动，页面加载失败。请检查网络、证书和目标网址。",
+      "瀏覽器已啟動，頁面載入失敗。請檢查網路、憑證與目標網址。",
+      "Browser started but navigation failed. Check connectivity, certificate and URL.",
+    ],
+    browser_redirect: [
+      "页面跳转到其他来源，已停止。请核实最终网址并单独授权。",
+      "頁面跳轉到其他來源，已停止。請核實最終網址並單獨授權。",
+      "Cross-origin navigation blocked. Verify the final URL and approve it separately.",
+    ],
+    browser_http: [
+      "目标网站返回 HTTP 错误，请检查页面地址或访问权限。",
+      "目標網站傳回 HTTP 錯誤，請檢查頁面位址或存取權限。",
+      "The site returned an HTTP error. Check the URL or access permissions.",
+    ],
+    browser_timeout: [
+      "浏览器已启动，网页加载超时。",
+      "瀏覽器已啟動，網頁載入逾時。",
+      "Browser started but the page load timed out.",
+    ],
+    browser_closed: [
+      "浏览器窗口已关闭或接管已超时。",
+      "瀏覽器視窗已關閉或接管已逾時。",
+      "The browser closed or handoff timed out.",
+    ],
+    browser_sensitive: [
+      "页面仍含登录框或接管后已离开原站点，已停止读取。",
+      "頁面仍含登入框或接管後離開原站點，已停止讀取。",
+      "Login prompt or site change detected. Reading stopped.",
+    ],
+    browser_locator: [
+      "未找到符合要求的页面元素，请核对选择器。",
+      "未找到符合要求的頁面元素，請核對選擇器。",
+      "Element unavailable. Check the selector.",
+    ],
+    browser_capture: [
+      "浏览器打开了网页，但截图失败。",
+      "瀏覽器開啟了網頁，但截圖失敗。",
+      "Page opened but screenshot failed.",
+    ],
+    browser_page: [
+      "网页已打开，未能完成页面操作。",
+      "網頁已開啟，未能完成頁面操作。",
+      "Page opened but the browser action failed.",
+    ],
     uncertain: [
       "外部提交状态不明，请到目标网站核实，切勿重复提交",
       "外部提交狀態不明，請前往目標網站核實，切勿重複提交",

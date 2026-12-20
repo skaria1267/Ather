@@ -134,6 +134,14 @@ pub fn pending(db: &Connection, thread: &str, root: &str) -> Result<Vec<String>>
                             | "web_url"
                             | "web_domain"
                             | "web_network"
+                            | "web_virtual"
+                            | "browser_dns"
+                            | "browser_virtual"
+                            | "browser_address"
+                            | "browser_launch"
+                            | "browser_component"
+                            | "browser_missing"
+                            | "browser_control"
                             | "web_redirect"
                     ) =>
             {

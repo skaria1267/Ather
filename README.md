@@ -4,7 +4,7 @@ Windows 11 x64 聊天客户端，使用你选择的模型接口。预览版本�
 
 ## 从 GitHub 下载
 
-[下载 1.0.0-rc.3 预览版](https://github.com/skaria1267/Ather/releases/tag/v1.0.0-rc.3)。手动压缩按钮从 1.0.0-rc.2 开始提供。下载 **Aether-Windows-x64.zip** 后解压，双击 Aether.exe。同一页面也提供单文件 EXE 和安装包，任选一个即可。已有数据建议先备份。
+[下载 1.0.0-rc.4 预览版](https://github.com/skaria1267/Ather/releases/tag/v1.0.0-rc.4)。手动压缩按钮从 1.0.0-rc.2 开始提供。下载 **Aether-Windows-x64.zip** 后解压，双击 Aether.exe。同一页面也提供单文件 EXE 和安装包，任选一个即可。已有数据建议先备份。
 
 - 普通用户启动，需要 WebView2 Runtime。应用未签名。可用 PowerShell 的 Get-FileHash 对照 Release 内的 SHA256.txt。
 - [测试指南](TESTING.md) 包括两份 CSV 的验收步骤、使用示例和依赖。

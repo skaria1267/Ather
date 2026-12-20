@@ -1,10 +1,20 @@
 # 使用本机 Edge 或 Chrome
 
+## 浏览器不弹窗时怎么查
+
+rc.4 请同时更新 EXE 和 Aether-Browser 目录。推荐将完整便携包解压到新文件夹。关闭旧版，在同一 Windows 用户下启动新版。
+
+1. 打开「设置」的「本地应用」，在「浏览器 DNS 检查」里填目标域名，例如 www.bing.com。点「检查 DNS」只查询系统 DNS，不打开网页，不使用模型。不会保存查询结果或改动代理。
+2. 如果出现「198.18 或 198.19」，有可能是 Clash Fake-IP。先对照当前生效的 DNS 配置。默认 blacklist 模式可在已有 dns.fake-ip-filter 列表中追加一行 `- 'www.bing.com'`。rule 模式可在命中该域名的规则之前插入 `- DOMAIN,www.bing.com,real-ip`。其他模式不要直接套用。只为需要的域名调整，保留其他条目。参考 [Mihomo DNS 文档](https://wiki.metacubex.one/config/dns/)。
+3. 重新加载配置，必要时在 Windows 终端运行 `ipconfig /flushdns`，再次检查。虚拟地址仍会被阻止。TUN 是否开启本身不能确定 DNS 的返回值。
+4. 再点「扫描常用安装路径」，在 Edge 或 Chrome 旁点「检查联动」。这一步使用离线页面验证启动与控制，不访问所填网站。失败可点「指定程序」，选中信任的 msedge.exe 或 chrome.exe 再试。
+5. 两项通过后使用下方的真实浏览测试。浏览器在独立窗口中按受限网络规则访问网站，网络重定向、网站拒绝、敏感页面及截图错误与 DNS 拦截分开处理。请勿向他人发送带登录信息的网址。
+
 ## 设置
 
-- rc.3 的完整便携包已经包含 Aether-Browser。使用单文件或安装版时，把同版本 Aether-Browser.zip 解压到运行的 Aether.exe 旁。应能看到 Aether-Browser/node.exe、reader.cjs 和 node_modules。
+- 从 rc.3 起，完整便携包已经包含 Aether-Browser。使用单文件或安装版时，把同版本 Aether-Browser.zip 解压到运行的 Aether.exe 旁。应能看到 Aether-Browser/node.exe、reader.cjs 和 node_modules。
 - 打开「设置」的「本地应用」，扫描和测试，再在「独立浏览器」选择 Edge 或 Chrome。模型需要支持原生工具调用。实际打开的是所选浏览器的独立窗口，不会接管你的日常标签页。
-- rc.3 在输入区联网菜单选择「仅用 Edge」或「仅用 Chrome」。普通聊天可直接用，工作区需自动模式。普通聊天不保留截图，不提供 PDF 下载。
+- 从 rc.3 起，在输入区联网菜单选择「仅用 Edge」或「仅用 Chrome」。普通聊天可直接用，工作区需自动模式。普通聊天不保留截图，不提供 PDF 下载。
 - rc.2 需另下浏览器组件，在文件夹工作区选择「工作区自动」并打开联网。Chat Completions 需先配置 SearXNG 服务，其他支持原生搜索的协议可选原生搜索。旧版的普通聊天没有浏览器工具。
 - 可先发送「请实际调用 browse_page 打开 https://example.org/ ，只回复页面标题」。应看到浏览器授权卡、可见窗口、网页文字回传确认，以及任务记录中的 browse_page。不要将网页访问授权当作读取成功。
 

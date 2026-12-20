@@ -1,5 +1,6 @@
 // Optional visible browser bridge. No access to the default profile.
-const { chromium } = require("playwright-core");
+// Only a fixed status crosses the bridge on failure. Never expose stderr, URLs or page data.
+let failure = "browser_component";
 const path = require("node:path");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -12,7 +13,10 @@ for (const [a, n] of [
   ["100.64.0.0", 10],
   ["169.254.0.0", 16],
   ["172.16.0.0", 12],
+  ["192.0.0.0", 16],
   ["192.168.0.0", 16],
+  ["198.51.100.0", 24],
+  ["203.0.113.0", 24],
   ["198.18.0.0", 15],
   ["224.0.0.0", 3],
   ["168.63.129.16", 32],
@@ -35,8 +39,10 @@ async function run() {
     control,
     interactive,
   } = JSON.parse(input);
+  const { chromium } = require("playwright-core");
   const launch = exe ? { executablePath: exe } : { channel };
   if (action === "availability") {
+    failure = "browser_launch";
     const instance = await chromium.launchPersistentContext(profile, {
       ...launch,
       headless: false,
@@ -46,6 +52,7 @@ async function run() {
       args: ["--disable-background-networking"],
     });
     try {
+      failure = "browser_control";
       const page = instance.pages()[0] || (await instance.newPage());
       await page.setContent("<title>Aether</title><main>Aether</main>");
       if ((await page.locator("main").innerText()) !== "Aether")
@@ -56,17 +63,32 @@ async function run() {
     }
     return;
   }
+  failure = "browser_address";
   const target = new URL(url);
-  const answers = await dns.lookup(target.hostname, { family: 4, all: true });
   if (
     target.protocol !== "https:" ||
     target.port ||
     target.username ||
-    target.password ||
-    !answers.length ||
-    answers.some((a) => blocked.check(a.address))
+    target.password
   )
-    throw Error("Blocked address");
+    throw Error();
+  failure = "browser_dns";
+  const answers = await dns.lookup(target.hostname, { family: 4, all: true });
+  if (!answers.length) throw Error();
+  // Preserve the non-public address guard, including mixed DNS answers.
+  if (answers.some((a) => /^198\.(18|19)\./.test(a.address))) {
+    failure = "browser_virtual";
+    throw Error();
+  }
+  if (answers.some((a) => !net.isIPv4(a.address) || blocked.check(a.address))) {
+    failure = "browser_address";
+    throw Error();
+  }
+  if (action === "dns_check") {
+    console.log("public-ipv4");
+    return;
+  }
+  failure = "browser_launch";
   const context = await chromium.launchPersistentContext(profile, {
     ...launch,
     headless: false,
@@ -84,6 +106,7 @@ async function run() {
     ],
   });
   try {
+    failure = "browser_control";
     let handling = false;
     const manual = interactive && action === "takeover";
     let awaiting = false,
@@ -136,7 +159,46 @@ async function run() {
     });
     await context.routeWebSocket("**/*", (ws) => ws.close());
     const page = context.pages()[0] || (await context.newPage());
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25000 });
+    async function navigate(destination) {
+      failure = "browser_navigation";
+      let redirected = false;
+      const onRequest = (r) => {
+        if (!r.isNavigationRequest()) return;
+        try {
+          if (
+            r.frame() === page.mainFrame() &&
+            new URL(r.url()).origin !== target.origin
+          )
+            redirected = true;
+        } catch {
+          /* The frame may not exist during early navigation. The final origin is checked below. */
+        }
+      };
+      page.on("request", onRequest);
+      try {
+        const response = await page.goto(destination, {
+          waitUntil: "domcontentloaded",
+          timeout: 25000,
+        });
+        if (redirected || new URL(page.url()).origin !== target.origin) {
+          failure = "browser_redirect";
+          throw Error();
+        }
+        if (response && response.status() >= 400) {
+          failure = "browser_http";
+          throw Error();
+        }
+      } catch (e) {
+        if (redirected) failure = "browser_redirect";
+        else if (e?.name === "TimeoutError") failure = "browser_timeout";
+        else if (page.isClosed()) failure = "browser_closed";
+        throw e;
+      } finally {
+        page.off("request", onRequest);
+      }
+      failure = "browser_page";
+    }
+    await navigate(url);
     if (action === "submit") {
       const endpoint = new URL(submission.endpoint);
       if (
@@ -220,6 +282,7 @@ async function run() {
     }
     let source = page.locator("body");
     if (action === "takeover") {
+      failure = "browser_closed";
       handling = true;
       fs.writeFileSync(path.join(control, "ready"), "1", { flag: "wx" });
       const until = Date.now() + 600000;
@@ -229,6 +292,7 @@ async function run() {
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
       handling = false;
+      failure = "browser_sensitive";
       if (
         new URL(page.url()).origin !== target.origin ||
         (await page.locator('input[type="password"]:visible').count())
@@ -236,6 +300,7 @@ async function run() {
         throw Error("Finish login before resuming");
     }
     if (action === "follow") {
+      failure = "browser_locator";
       if (!selector || selector.includes(">>") || selector.length > 350)
         throw Error("Invalid selector");
       const link = page.locator("css=" + selector);
@@ -250,12 +315,10 @@ async function run() {
         next.protocol !== "https:"
       )
         throw Error("Blocked target");
-      await page.goto(next.href, {
-        waitUntil: "domcontentloaded",
-        timeout: 25000,
-      });
+      await navigate(next.href);
     }
     if (action === "locate" || action === "download") {
+      failure = "browser_locator";
       if (
         selector.includes(">>>") ||
         selector.includes(">>") ||
@@ -269,6 +332,7 @@ async function run() {
       else {
         const href = await element.getAttribute("href");
         if (!href) throw Error("Expected a link");
+        failure = "browser_page";
         const file = new URL(href, page.url());
         if (file.origin !== target.origin || file.username || file.password)
           throw Error("Blocked target");
@@ -312,17 +376,23 @@ async function run() {
         require("node:fs").writeFileSync(download, buf, { flag: "wx" });
       }
     }
+    failure = "browser_closed";
     if (action !== "takeover")
       await page.waitForTimeout(1000 * Math.max(2, Math.min(60, wait)));
+    failure = "browser_redirect";
     if (new URL(page.url()).origin !== target.origin)
       throw Error("Origin changed");
-    if (await page.locator('input[type="password"]:visible').count())
+    if (await page.locator('input[type="password"]:visible').count()) {
+      failure = "browser_sensitive";
       throw Error("Sensitive page");
+    }
+    failure = "browser_capture";
     await page.screenshot({
       path: shot,
       timeout: 8000,
       mask: [page.locator('input, textarea, [contenteditable="true"], iframe')],
     });
+    failure = "browser_page";
     if (action === "links") {
       const links = await page
         .locator("a[href]")
@@ -363,6 +433,7 @@ async function run() {
       undefined,
       { timeout: 4000 },
     );
+    failure = "browser_redirect";
     if (new URL(page.url()).origin !== target.origin)
       throw Error("Origin changed");
     console.log(text);
@@ -371,6 +442,6 @@ async function run() {
   }
 }
 run().catch(() => {
-  console.error("Browser closed, missing or blocked");
+  console.error("AETHER_BRIDGE:" + failure);
   process.exitCode = 1;
 });

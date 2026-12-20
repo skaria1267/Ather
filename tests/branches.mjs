@@ -44,6 +44,10 @@ try {
       transformCallback: () => 1,
       invoke: async (cmd, a) => {
         switch (cmd) {
+          case "browser_dns_check":
+            window.dnsTarget = a.domain;
+            if (a.domain === "www.bing.com") throw "browser_virtual";
+            return;
           case "load":
             return {
               providers: JSON.parse(localStorage.ps || "[]"),
@@ -531,6 +535,19 @@ try {
   console.log(
     "PASS: long history, resize, scroll during streaming, keyboard, jump, restart, reasoning, browser-only chat (mock IPC)",
   );
+  await page.setViewportSize({ width: 1320, height: 810 });
+  await btn("Settings").click();
+  await btn("Local apps").click();
+  assert.equal(await page.evaluate(() => window.dnsTarget), undefined);
+  await btn("Check DNS").click();
+  await page.getByText(/DNS returned a 198/).waitFor();
+  assert.equal(await page.evaluate(() => window.dnsTarget), "www.bing.com");
+  await page.getByText("- 'www.bing.com'", { exact: true }).waitFor();
+  await page.getByLabel("Domain to check").fill("example.org");
+  await btn("Check DNS").click();
+  await page.getByText(/Public IPv4 resolved/).waitFor();
+  assert.equal(await page.evaluate(() => window.calls.length), 0);
+  console.log("PASS: explicit DNS check, fake-IP help, no chat request");
 } finally {
   await browser.close();
   server.close();

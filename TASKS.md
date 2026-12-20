@@ -2,6 +2,12 @@
 
 ## 2026-12-20 开发分支
 
+### rc.4 浏览器诊断
+
+- 修改 scripts/reader.cjs、Rust host、agent、main、resume、web、UI 和测试，更新版本、使用说明与 Windows 发布流程。保留独立配置、用户审批及非公网地址限制。DNS 测试按按钮触发，只在本机经系统解析域名，浏览器组件仅回传固定错误码。
+- 云端用 198.18.0.9 模拟系统解析，旧组件在启动前报出统一错误。新版对 read 和 links 都返回 browser_virtual，混合公网和内网地址仍拒绝。npm test 与模拟 IPC 的 node tests/branches.mjs 通过。另用无头 Chromium 及离线页面验证读取与链接提取。需验证用户本机 DNS、代理设置和实际站点。
+- Windows 工作流新增解压后以随包 Node 运行 tests/reader.cjs，使用离线测试页验证 Edge、Chrome 的读取和链接操作。
+
 ### rc.3 滚动、思考与指定浏览器
 
 修改 ui 的聊天、样式、诊断及工具选项，Rust 的 reasoning、wire、network、agent、config、host、web、resume 和 main，以及 branches 测试、Windows 工作流、版本与文档。旧版在 Chromium 模拟重放时上滑 50 px 被新输出拉回，缩小窗口后距底部 250 px。新版本在云端工作区执行 npm test、CHROME_BIN 指向测试 Chromium 的 node tests/branches.mjs 均通过，包括长回复、调整窗口、上滑暂停、回到底部、重载、可见摘要、仅用 Edge 的模拟请求。[Windows 构建及发布](https://github.com/skaria1267/Ather/actions/runs/50597714749) 对应 159dc55。[rc.3](https://github.com/skaria1267/Ather/releases/tag/v1.0.0-rc.3) 已发布。26 项 Rust 测试、Windows 前端回放、中文路径启动、升级卸载、Edge 和 Chrome 离线控制、便携包组件检查通过。发布作业已重新下载并核对四个产物 SHA-256。可复制的提示词见 [BROWSER.md](BROWSER.md)。真实中转、Windows 缩放及目标网站仍需手动验收。

@@ -52,6 +52,12 @@ async fn fetch(mut u: Url) -> Result<(Url, String)> {
         .await
         .map_err(|_| "network")?
         .map_err(|_| "network")?;
+        if ips
+            .iter()
+            .any(|x| matches!(x.ip(), IpAddr::V4(a) if matches!(a.octets(),[198, 18|19, _, _])))
+        {
+            return Err("web_virtual".into());
+        }
         if ips.is_empty() || ips.iter().any(|x| !public(x.ip())) {
             return Err("web_network".into());
         }

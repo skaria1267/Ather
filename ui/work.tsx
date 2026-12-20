@@ -454,13 +454,14 @@ function FileCard({
 }
 export function Trail({
   logs,
-  t,
+  lang,
   fail,
 }: {
   logs: Log[];
-  t: T;
+  lang: number;
   fail: (e: unknown) => void;
 }) {
+  const t = L(lang);
   const last = logs.at(-1);
   return (
     <>
@@ -480,6 +481,9 @@ export function Trail({
                   ? t("拒绝", "拒絕", "Denied")
                   : ""}{" "}
               {e.error}
+              {e.error &&
+                /^(web_|browser_)/.test(e.error) &&
+                " · " + errorText(e.error, lang)}
             </summary>
             <pre>{JSON.stringify(e, null, 2)}</pre>
           </details>
@@ -793,7 +797,7 @@ export function Panel({
                   )}
                 </p>
               )}
-              <Trail logs={logs} t={t} fail={fail} />
+              <Trail logs={logs} lang={lang} fail={fail} />
             </details>
           )}
         </>
@@ -865,6 +869,83 @@ export function Usage({ c, t }: { c: Thread; t: T }) {
   );
 }
 
+function BrowserDNS({ lang }: { lang: number }) {
+  const t = L(lang);
+  const [domain, setDomain] = useState("www.bing.com");
+  const [result, setResult] = useState("");
+  const checking = result === "checking";
+  async function check() {
+    if (checking) return;
+    setResult("checking");
+    try {
+      await invoke("browser_dns_check", { domain: domain.trim() });
+      setResult("ok");
+    } catch (e) {
+      setResult(String(e));
+    }
+  }
+  return (
+    <section className="jobcard">
+      <b>{t("浏览器 DNS 检查", "瀏覽器 DNS 檢查", "Browser DNS check")}</b>
+      <small>
+        {t(
+          "点击后仅通过系统 DNS 查询域名，不打开网页，不调用模型。",
+          "按下後僅透過系統 DNS 查詢網域，不開啟網頁，不呼叫模型。",
+          "Queries the system resolver only on click. No page or model request.",
+        )}
+      </small>
+      <div className="row wrap">
+        <input
+          value={domain}
+          aria-label={t("待检查域名", "待檢查網域", "Domain to check")}
+          disabled={checking}
+          maxLength={253}
+          spellCheck={false}
+          onChange={(e) => {
+            setDomain(e.target.value);
+            setResult("");
+          }}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.nativeEvent.isComposing &&
+              domain.trim()
+            ) {
+              e.preventDefault();
+              void check();
+            }
+          }}
+        />
+        <button disabled={!domain.trim() || checking} onClick={check}>
+          {checking
+            ? t("检查中", "檢查中", "Checking")
+            : t("检查 DNS", "檢查 DNS", "Check DNS")}
+        </button>
+      </div>
+      <div role="status">
+        {!checking &&
+          result &&
+          (result === "ok"
+            ? t(
+                "已解析到公网 IPv4 地址。可再点浏览器的「检查联动」验证启动。",
+                "已解析至公網 IPv4 位址。可再點瀏覽器的「檢查整合」驗證啟動。",
+                "Public IPv4 resolved. Check integration separately to verify browser launch.",
+              )
+            : errorText(result, lang))}
+      </div>
+      {result === "browser_virtual" && (
+        <div>
+          {t(
+            "仅当 Clash 的 fake-ip-filter-mode 为默认 blacklist 时，在现有 fake-ip-filter 列表中追加以下一行，重载配置后再检查。",
+            "僅當 Clash 的 fake-ip-filter-mode 為預設 blacklist 時，在現有 fake-ip-filter 清單中追加以下一行，重新載入後再檢查。",
+            "Only in Clash default blacklist mode, append this line to the existing fake-ip-filter list, reload and check again.",
+          )}
+          <pre>{"- '" + domain.trim().toLowerCase() + "'"}</pre>
+        </div>
+      )}
+    </section>
+  );
+}
 export function Preferences({
   page,
   d,
@@ -1345,6 +1426,7 @@ export function Preferences({
             "Local apps and permissions",
           )}
         </summary>
+        <BrowserDNS lang={d.lang} />
         <button onClick={async () => installed(await invoke("scan_apps"))}>
           {t("扫描常用安装路径", "掃描常用安裝路徑", "Scan common locations")}
         </button>
@@ -1443,14 +1525,15 @@ export function Preferences({
                       } catch (e) {
                         report({
                           ...status,
-                          [a]:
-                            t(
-                              "未验证，请检查组件及应用占用情况",
-                              "未驗證，請檢查元件和程式使用狀態",
-                              "Unverified. Check components and open windows.",
-                            ) +
-                            " · " +
-                            errorText(String(e), d.lang),
+                          [a]: channel
+                            ? errorText(String(e), d.lang)
+                            : t(
+                                "未验证，请检查组件及应用占用情况",
+                                "未驗證，請檢查元件和程式使用狀態",
+                                "Unverified. Check components and open windows.",
+                              ) +
+                              " · " +
+                              errorText(String(e), d.lang),
                         });
                       } finally {
                         check("");

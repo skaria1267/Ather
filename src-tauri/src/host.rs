@@ -206,6 +206,120 @@ pub async fn live_shell(
     cmd.args(["-NoLogo","-NoProfile","-NonInteractive","-Command",r#"[Console]::InputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $code=[Console]::In.ReadToEnd(); $ErrorActionPreference='Stop'; & ([scriptblock]::Create($code)); if ($LASTEXITCODE) {exit $LASTEXITCODE}"#]);
     stream_child(dir, cmd, command.to_owned(), timeout.clamp(1, 120), live).await
 }
+// Keep page text, command lines and Playwright stderr out of logs and model errors.
+fn browser_failure(report: &Value) -> String {
+    let err = report["stderr"].as_str().unwrap_or_default();
+    for line in err.lines().rev() {
+        if let Some(code) = line.strip_prefix("AETHER_BRIDGE:") {
+            if matches!(
+                code,
+                "browser_component"
+                    | "browser_launch"
+                    | "browser_control"
+                    | "browser_dns"
+                    | "browser_virtual"
+                    | "browser_address"
+                    | "browser_navigation"
+                    | "browser_redirect"
+                    | "browser_timeout"
+                    | "browser_closed"
+                    | "browser_http"
+                    | "browser_page"
+                    | "browser_sensitive"
+                    | "browser_capture"
+                    | "browser_locator"
+            ) {
+                return code.into();
+            }
+        }
+    }
+    if err.contains("Browser closed, missing or blocked") {
+        return "browser_legacy".into();
+    }
+    "browser".into()
+}
+
+fn dns_target(domain: &str) -> Result<String> {
+    let host = domain.trim().to_ascii_lowercase();
+    if host.len() > 253
+        || !host.contains('.')
+        || host.split('.').any(|l| {
+            l.is_empty()
+                || l.len() > 63
+                || l.starts_with('-')
+                || l.ends_with('-')
+                || !l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err("browser_domain".into());
+    }
+    let url = super::web::valid(&format!("https://{host}/")).map_err(|_| "browser_domain")?;
+    if url.domain() != Some(host.as_str()) {
+        return Err("browser_domain".into());
+    }
+    Ok(url.to_string())
+}
+
+// User-triggered diagnostic only. Run the same resolver and checks as a real browser call.
+#[tauri::command]
+pub async fn browser_dns_check(domain: String) -> Result<()> {
+    let url = dns_target(&domain)?;
+    let node = browser().ok_or("browser_missing")?;
+    let base = node.parent().ok_or("browser_missing")?;
+    let script = base.join("reader.cjs");
+    // Older companions don't understand dns_check and could otherwise try to open a page.
+    if !std::fs::read_to_string(&script)
+        .map_err(|_| "browser_missing")?
+        .contains("\"dns_check\"")
+    {
+        return Err("browser_legacy".into());
+    }
+    let mut cmd = Command::new(&node);
+    cmd.arg(script);
+    let report = process(
+        base,
+        cmd,
+        json!({"action":"dns_check","url":url}).to_string(),
+        18,
+    )
+    .await?;
+    if report["exit"] != 0 {
+        return Err(browser_failure(&report));
+    }
+    if report["stdout"].as_str().unwrap_or_default().trim() != "public-ipv4" {
+        return Err("browser_component".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn browser_diagnostic_contract() {
+    assert_eq!(dns_target("WWW.BING.COM").unwrap(), "https://www.bing.com/");
+    for bad in [
+        "127.0.0.1",
+        "[::1]",
+        "https://site.example",
+        "site.example/?token=x",
+        "user@site.example",
+        "site.example:9000",
+        "test..example",
+        "localhost",
+    ] {
+        assert!(dns_target(bad).is_err());
+    }
+    assert_eq!(
+        browser_failure(&json!({"stderr":"secret\r\nAETHER_BRIDGE:browser_virtual\r\n"})),
+        "browser_virtual"
+    );
+    assert_eq!(
+        browser_failure(&json!({"stderr":"AETHER_BRIDGE:browser_dns?secret"})),
+        "browser"
+    );
+    assert_eq!(
+        browser_failure(&json!({"stderr":"Browser closed, missing or blocked"})),
+        "browser_legacy"
+    );
+}
 pub async fn browse(
     dir: Option<&Path>,
     url: &str,
@@ -235,7 +349,7 @@ pub async fn browse(
     {
         return Err("format".into());
     }
-    let node = browser().ok_or("missing")?;
+    let node = browser().ok_or("browser_missing")?;
     let base = node.parent().ok_or("missing")?;
     let bridge = base.join("reader.cjs");
     if !bridge.is_file() {
@@ -266,7 +380,7 @@ pub async fn browse(
     )
     .await?;
     if result["exit"] != 0 {
-        return Err("browser".into());
+        return Err(browser_failure(&result));
     }
     if let Some(dir) = dir {
         let bytes = std::fs::read(shot).map_err(|_| "missing")?;
@@ -474,7 +588,7 @@ pub async fn app_status(name: String, manual: String) -> Result<Value> {
         "Chrome" | "Edge" => {
             let channel = if name == "Edge" { "msedge" } else { "chrome" };
             let exe = browser_path(channel, &manual)?;
-            let node = browser().ok_or("missing")?;
+            let node = browser().ok_or("browser_missing")?;
             let base = node.parent().ok_or("missing")?;
             let mut cmd = Command::new(&node);
             cmd.arg(base.join("reader.cjs"));
@@ -516,6 +630,9 @@ pub async fn app_status(name: String, manual: String) -> Result<Value> {
         _ => return Err("blocked".into()),
     };
     if report["exit"] != 0 {
+        if matches!(name.as_str(), "Edge" | "Chrome") {
+            return Err(browser_failure(&report));
+        }
         return Err("missing".into());
     }
     let version = report["stdout"].as_str().unwrap_or_default().trim();

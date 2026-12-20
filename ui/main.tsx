@@ -1614,7 +1614,7 @@ function App() {
                           <Answer text={m.text} t={t} fail={fail} />
                         )}
                         {!!m.logs?.length && (
-                          <Trail logs={m.logs} t={t} fail={fail} />
+                          <Trail logs={m.logs} lang={lang} fail={fail} />
                         )}
                         {live && m.liveOutput && (
                           <details className="jobcard" open>
@@ -1664,7 +1664,7 @@ function App() {
                             {m.status === 401 && (
                               <button onClick={settingsPage}>{settings}</button>
                             )}
-                            {m.error.startsWith("web_") && (
+                            {/^(web_|browser_|browser$)/.test(m.error) && (
                               <button onClick={localApps}>
                                 {t(
                                   "浏览器设置",
@@ -1674,7 +1674,7 @@ function App() {
                               </button>
                             )}
                             {m.error !== "uncertain" &&
-                              !m.error.startsWith("web_") && (
+                              !/^(web_|browser_|browser$)/.test(m.error) && (
                                 <button
                                   disabled={!!run}
                                   onClick={() => picker(i)}
@@ -1689,23 +1689,22 @@ function App() {
                             <small>
                               {m.events ?? 0} {t("个事件", "個事件", "events")}
                             </small>
-                            <button
-                              disabled={
-                                !!run ||
-                                !p ||
-                                m.error === "uncertain" ||
-                                m.error.startsWith("web_")
-                              }
-                              onClick={() =>
-                                send(c, c.messages.slice(0, i), true, true)
-                              }
-                            >
-                              {t(
-                                "非流式重试",
-                                "非串流重試",
-                                "Retry without stream",
-                              )}
-                            </button>
+                            {!/^(web_|browser_|browser$)/.test(m.error) && (
+                              <button
+                                disabled={
+                                  !!run || !p || m.error === "uncertain"
+                                }
+                                onClick={() =>
+                                  send(c, c.messages.slice(0, i), true, true)
+                                }
+                              >
+                                {t(
+                                  "非流式重试",
+                                  "非串流重試",
+                                  "Retry without stream",
+                                )}
+                              </button>
+                            )}
                           </div>
                         )}
                         {!user && !live && (
