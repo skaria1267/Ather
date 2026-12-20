@@ -1,5 +1,7 @@
 // Optional visible browser bridge. No access to the default profile.
-// Only a fixed status crosses the bridge on failure. Never expose stderr, URLs or page data.
+// Errors are fixed codes. Exit 2 reserves the private stdout pipe for one
+// navigation proposal, consumed only by the Rust approval flow.
+let proposal = null;
 let failure = "browser_component";
 const path = require("node:path");
 const fs = require("node:fs");
@@ -22,9 +24,15 @@ for (const [a, n] of [
   ["168.63.129.16", 32],
 ])
   blocked.addSubnet(a, n);
-async function run() {
-  let input = "";
-  for await (const chunk of process.stdin) input += chunk;
+// A chat worker owns one origin and one visible context. Commands arrive only
+// through the parent process pipe. There is no local network control endpoint.
+const pooled = process.argv[2] === "--chat";
+let live, origin, active, output, idle;
+function print(...args) {
+  if (!pooled) console.log(...args);
+  else output.push(args.join(" "));
+}
+async function run(input) {
   const {
     url,
     channel,
@@ -38,7 +46,8 @@ async function run() {
     profile,
     control,
     interactive,
-  } = JSON.parse(input);
+    reviewRedirect,
+  } = input;
   const { chromium } = require("playwright-core");
   const launch = exe ? { executablePath: exe } : { channel };
   if (action === "availability") {
@@ -89,98 +98,213 @@ async function run() {
     return;
   }
   failure = "browser_launch";
-  const context = await chromium.launchPersistentContext(profile, {
-    ...launch,
-    headless: false,
-    chromiumSandbox: true,
-    serviceWorkers: "block",
-    acceptDownloads: false,
-    args: [
-      "--disable-background-networking",
-      "--no-proxy-server",
-      "--host-resolver-rules=MAP " +
-        target.hostname +
-        " " +
-        answers[0].address +
-        ", MAP * ~NOTFOUND",
-    ],
-  });
+  if (pooled && origin && target.origin !== origin) {
+    failure = "browser_address";
+    throw Error();
+  }
+  if (pooled && input.current && !live) {
+    failure = "browser_closed";
+    throw Error();
+  }
+  const context =
+    live ||
+    (await chromium.launchPersistentContext(profile, {
+      ...launch,
+      headless: false,
+      chromiumSandbox: true,
+      serviceWorkers: "block",
+      acceptDownloads: false,
+      args: [
+        "--disable-background-networking",
+        "--no-proxy-server",
+        "--host-resolver-rules=MAP " +
+          target.hostname +
+          " " +
+          answers[0].address +
+          ", MAP * ~NOTFOUND",
+      ],
+    }));
   try {
     failure = "browser_control";
-    let handling = false;
-    const manual = interactive && action === "takeover";
-    let awaiting = false,
-      attempts = 0;
-    await context.route("**/*", async (route) => {
-      const r = route.request(),
-        to = new URL(r.url());
-      if (to.origin !== target.origin || to.username || to.password)
-        return route.abort();
-      if (["GET", "HEAD"].includes(r.method())) return route.continue();
-      // Only the destination origin and method leave the browser. Never inspect login data.
-      if (
-        !handling ||
-        !manual ||
-        r.method() !== "POST" ||
-        awaiting ||
-        ++attempts > 12 ||
-        r.redirectedFrom()
-      )
-        return route.abort();
-      awaiting = true;
-      try {
-        const request = path.join(control, "post");
-        const response = path.join(control, "answer-" + attempts);
-        const temp = path.join(control, "new-post");
-        fs.writeFileSync(
-          temp,
-          JSON.stringify({
-            origin: target.origin,
-            method: "POST",
-            id: attempts,
-          }),
-          { flag: "wx" },
-        );
-        fs.renameSync(temp, request);
-        const deadline = Date.now() + 90000;
-        while (handling && Date.now() < deadline && !fs.existsSync(response)) {
-          await new Promise((resolve) => setTimeout(resolve, 150));
-        }
+    const op = {
+      control,
+      handling: false,
+      attempts: 0,
+      pending: false,
+      redirected: false,
+      review:
+        reviewRedirect === true &&
+        ["read", "links", "takeover"].includes(action),
+      action,
+    };
+    active = op;
+    if (!live) {
+      if (pooled) {
+        live = context;
+        origin = target.origin;
+        context.on("close", () => process.exit(0));
+      }
+      await context.route("**/*", async (route) => {
+        const r = route.request(),
+          to = new URL(r.url());
+        if (to.origin !== target.origin || to.username || to.password)
+          return route.abort();
+        if (["GET", "HEAD"].includes(r.method())) return route.continue();
+        // A single explicit decision for this POST, never persist the form body.
+        const state = active;
         if (
-          !handling ||
-          !fs.existsSync(response) ||
-          fs.readFileSync(response, "utf8") !== "allow"
+          !state?.handling ||
+          r.method() !== "POST" ||
+          state.pending ||
+          ++state.attempts > 12 ||
+          r.redirectedFrom()
         )
           return route.abort();
-        return route.continue();
-      } finally {
-        awaiting = false;
+        state.pending = true;
+        try {
+          const id = state.attempts;
+          const file = (name) => path.join(state.control, name);
+          const reply = file("answer-" + id);
+          fs.writeFileSync(
+            file("new-post"),
+            JSON.stringify({ origin: target.origin, method: "POST", id }),
+            { flag: "wx" },
+          );
+          fs.renameSync(file("new-post"), file("post"));
+          const deadline = Date.now() + 90000;
+          while (
+            state.handling &&
+            Date.now() < deadline &&
+            !fs.existsSync(reply)
+          )
+            await new Promise((r) => setTimeout(r, 100));
+          if (
+            state !== active ||
+            !state.handling ||
+            !fs.existsSync(reply) ||
+            fs.readFileSync(reply, "utf8") !== "allow"
+          )
+            return route.abort();
+          return route.continue();
+        } catch {
+          return route.abort().catch(() => {});
+        } finally {
+          state.pending = false;
+        }
+      });
+      await context.routeWebSocket("**/*", (ws) => ws.close());
+    }
+    let page = context.pages()[0] || (await context.newPage());
+    if (pooled && input.current) {
+      const tabs = context.pages().filter((p) => {
+        try {
+          return new URL(p.url()).origin === target.origin;
+        } catch {
+          return false;
+        }
+      });
+      const visible = await Promise.all(
+        tabs.map((p) =>
+          p
+            .evaluate(
+              () =>
+                document.visibilityState === "visible" && document.hasFocus(),
+            )
+            .catch(() => false),
+        ),
+      );
+      page =
+        tabs[visible.indexOf(true)] ||
+        tabs.find((p) => p === live.selectedTab) ||
+        tabs.at(-1);
+      if (!page) {
+        failure = "browser_closed";
+        throw Error();
       }
-    });
-    await context.routeWebSocket("**/*", (ws) => ws.close());
-    const page = context.pages()[0] || (await context.newPage());
+    }
+    if (pooled) {
+      context.selectedTab = page;
+      await page.bringToFront();
+    }
+
+    const review = op.review;
+    function observeNavigation(href, method) {
+      const next = new URL(href);
+      if (next.origin === target.origin && !next.username && !next.password)
+        return true;
+      if (
+        active &&
+        !active.redirected &&
+        active.review &&
+        method === "GET" &&
+        next.protocol === "https:" &&
+        !next.username &&
+        !next.password &&
+        !next.port &&
+        next.href.length <= 2048
+      ) {
+        next.hash = "";
+        proposal = next.href;
+      }
+      if (active) active.redirected = true;
+      return false;
+    }
+    if ((pooled || review) && !page.aetherGuard) {
+      // Playwright routing alone does not cover subsequent HTTP redirect hops.
+      // Also stop document requests in Chromium before network dispatch.
+      const session = await context.newCDPSession(page);
+      const { frameTree } = await session.send("Page.getFrameTree");
+      session.on(
+        "Fetch.requestPaused",
+        async ({ requestId, frameId, request }) => {
+          let allow = false;
+          try {
+            const dest = new URL(request.url);
+            allow =
+              frameId === frameTree.frame.id
+                ? observeNavigation(dest.href, request.method)
+                : dest.origin === target.origin &&
+                  !dest.username &&
+                  !dest.password;
+          } catch {
+            /* leave blocked */
+          }
+          try {
+            if (allow)
+              await session.send("Fetch.continueRequest", { requestId });
+            else
+              await session.send("Fetch.failRequest", {
+                requestId,
+                errorReason: "BlockedByClient",
+              });
+          } catch {
+            /* page closed or navigation cancelled */
+          }
+        },
+      );
+      await session.send("Fetch.enable", {
+        patterns: [{ resourceType: "Document", requestStage: "Request" }],
+      });
+    }
+    const onRequest = (r) => {
+      if (!r.isNavigationRequest()) return;
+      try {
+        if (r.frame() === page.mainFrame())
+          observeNavigation(r.url(), r.method());
+      } catch {
+        /* no frame yet */
+      }
+    };
+    if (!page.aetherGuard) page.on("request", onRequest);
+    page.aetherGuard = true;
     async function navigate(destination) {
       failure = "browser_navigation";
-      let redirected = false;
-      const onRequest = (r) => {
-        if (!r.isNavigationRequest()) return;
-        try {
-          if (
-            r.frame() === page.mainFrame() &&
-            new URL(r.url()).origin !== target.origin
-          )
-            redirected = true;
-        } catch {
-          /* The frame may not exist during early navigation. The final origin is checked below. */
-        }
-      };
-      page.on("request", onRequest);
       try {
         const response = await page.goto(destination, {
           waitUntil: "domcontentloaded",
           timeout: 25000,
         });
-        if (redirected || new URL(page.url()).origin !== target.origin) {
+        if (op.redirected || new URL(page.url()).origin !== target.origin) {
           failure = "browser_redirect";
           throw Error();
         }
@@ -189,7 +313,7 @@ async function run() {
           throw Error();
         }
       } catch (e) {
-        if (redirected) failure = "browser_redirect";
+        if (op.redirected) failure = "browser_redirect";
         else if (e?.name === "TimeoutError") failure = "browser_timeout";
         else if (page.isClosed()) failure = "browser_closed";
         else if (failure === "browser_navigation") {
@@ -207,12 +331,16 @@ async function run() {
             failure = "browser_policy";
         }
         throw e;
-      } finally {
-        page.off("request", onRequest);
       }
       failure = "browser_page";
     }
-    await navigate(url);
+    // An explicit "current" call must never navigate back to a verification URL.
+    if (!input.current && (!pooled || page.url() !== target.href))
+      await navigate(url);
+    else if (new URL(page.url()).origin !== target.origin) {
+      failure = "browser_redirect";
+      throw Error();
+    }
     if (action === "submit") {
       const endpoint = new URL(submission.endpoint);
       if (
@@ -297,15 +425,42 @@ async function run() {
     let source = page.locator("body");
     if (action === "takeover") {
       failure = "browser_closed";
-      handling = true;
+      op.handling = true;
       fs.writeFileSync(path.join(control, "ready"), "1", { flag: "wx" });
       const until = Date.now() + 600000;
       while (!fs.existsSync(path.join(control, "resume"))) {
+        if (op.redirected) {
+          failure = "browser_redirect";
+          throw Error();
+        }
+        if (pooled && page.isClosed() && context.pages().length)
+          page = context.pages().at(-1);
         if (page.isClosed() || Date.now() >= until)
           throw Error("Session closed");
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
-      handling = false;
+      op.handling = false;
+      if (op.redirected) {
+        failure = "browser_redirect";
+        throw Error();
+      }
+      if (pooled) {
+        // Prefer the user's visible tab, including a same-site results popup.
+        const tabs = context.pages();
+        const visible = await Promise.all(
+          tabs.map((p) =>
+            p
+              .evaluate(() => document.visibilityState === "visible")
+              .catch(() => false),
+          ),
+        );
+        page = tabs.filter((_, i) => visible[i]).at(-1) || page;
+        context.selectedTab = page;
+        source = page.locator("body");
+        await page
+          .waitForLoadState("domcontentloaded", { timeout: 8000 })
+          .catch(() => {});
+      }
       failure = "browser_sensitive";
       if (
         new URL(page.url()).origin !== target.origin ||
@@ -391,10 +546,13 @@ async function run() {
       }
     }
     failure = "browser_closed";
-    if (action !== "takeover")
+    if (action !== "takeover" && !input.current)
       await page.waitForTimeout(1000 * Math.max(2, Math.min(60, wait)));
     failure = "browser_redirect";
-    if (new URL(page.url()).origin !== target.origin)
+    if (
+      (review && op.redirected) ||
+      new URL(page.url()).origin !== target.origin
+    )
       throw Error("Origin changed");
     if (await page.locator('input[type="password"]:visible').count()) {
       failure = "browser_sensitive";
@@ -426,10 +584,14 @@ async function run() {
           return [];
         }
       });
-      console.log(JSON.stringify(safe).slice(0, 5000));
+      if (review && op.redirected) {
+        failure = "browser_redirect";
+        throw Error();
+      }
+      print(JSON.stringify(safe).slice(0, 5000));
       return;
     }
-    console.log((await page.title()).slice(0, 200));
+    const title = (await page.title()).slice(0, 200);
     const text = await source.evaluate(
       (el) => {
         const copy = el.cloneNode(true);
@@ -448,14 +610,64 @@ async function run() {
       { timeout: 4000 },
     );
     failure = "browser_redirect";
-    if (new URL(page.url()).origin !== target.origin)
+    if (
+      (review && op.redirected) ||
+      new URL(page.url()).origin !== target.origin
+    )
       throw Error("Origin changed");
-    console.log(text);
+    print(title);
+    print(text);
   } finally {
-    await context.close();
+    if (active) active.handling = false;
+    active = null;
+    if (!pooled) await context.close();
   }
 }
-run().catch(() => {
+async function main() {
+  if (!pooled) {
+    let input = "";
+    for await (const chunk of process.stdin) input += chunk;
+    return run(JSON.parse(input));
+  }
+  const lines = require("node:readline").createInterface({
+    input: process.stdin,
+    crlfDelay: Infinity,
+  });
+  for await (const line of lines) {
+    clearTimeout(idle);
+    output = [];
+    proposal = null;
+    failure = "browser_component";
+    try {
+      const command = JSON.parse(line);
+      if (
+        !["takeover", "read", "links", "locate", "follow", "current"].includes(
+          command.action,
+        )
+      )
+        throw Error();
+      await run(command);
+      console.log(
+        JSON.stringify({ exit: 0, stdout: output.join("\n"), stderr: "" }),
+      );
+    } catch {
+      const redirect = failure === "browser_redirect" && proposal;
+      console.log(
+        JSON.stringify({
+          exit: redirect ? 2 : 1,
+          stdout: redirect ? JSON.stringify({ redirect }) : "",
+          stderr: "AETHER_BRIDGE:" + failure,
+        }),
+      );
+    }
+    idle = setTimeout(() => process.exit(0), 30 * 60 * 1000);
+  }
+  process.exit(0);
+}
+main().catch(() => {
   console.error("AETHER_BRIDGE:" + failure);
-  process.exitCode = 1;
+  if (failure === "browser_redirect" && proposal) {
+    console.log(JSON.stringify({ redirect: proposal }));
+    process.exitCode = 2;
+  } else process.exitCode = 1;
 });

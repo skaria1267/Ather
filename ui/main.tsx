@@ -13,6 +13,7 @@ import { bill, trimHistory, diagnostics, Export, Recovery } from "./controls";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   ApprovalCard,
+  BrowserBar,
   Trail,
   Panel,
   Usage,
@@ -343,6 +344,58 @@ function App() {
     setTimeout(() => node?.classList.remove("matched"), 2500);
     goTo(-1);
   }, [jump, layer, c?.id]);
+  async function manualBrowser(origin: string) {
+    if (!c || run || sending.current) return;
+    const thread = c.id,
+      id = uuid(),
+      channel = new Channel<Partial<Message>>();
+    let msg: Message = { role: "assistant", text: "" };
+    sending.current = true;
+    follow.current = true;
+    running({ id, thread, msg });
+    channel.onmessage = (event) => {
+      msg = { ...msg, ask: event.ask === undefined ? msg.ask : event.ask };
+      running((old) => (old?.id === id ? { id, thread, msg } : old));
+    };
+    try {
+      const text = await invoke<string>("manual_browser", {
+        id,
+        provider: c.provider,
+        model: c.model,
+        origin,
+        options: taskOptions(d, c),
+        channel,
+      });
+      const label = t(
+        "网页摘录，仅供参考",
+        "網頁摘錄，僅供參考",
+        "Web excerpt, reference only",
+      );
+      set((old) => ({
+        ...old,
+        threads: old.threads.map((x) =>
+          x.id === thread
+            ? {
+                ...x,
+                draft: [x.draft, label, text].filter(Boolean).join("\n\n"),
+              }
+            : x,
+        ),
+      }));
+      toast(
+        t(
+          "网页文字已加入草稿，尚未发送",
+          "網頁文字已加入草稿，尚未傳送",
+          "Page added to draft, not sent",
+        ),
+      );
+    } catch (e) {
+      if (String(e) !== "denied") fail(e);
+    } finally {
+      sending.current = false;
+      running((old) => (old?.id === id ? undefined : old));
+    }
+  }
   function stop() {
     if (run) invoke("stop", { id: run.id }).catch(fail);
   }
@@ -1113,6 +1166,7 @@ function App() {
     else show("settings");
   }
   function hide(x: Thread) {
+    if (x.search) void invoke("close_browser", { thread: x.id }).catch(fail);
     if (
       !confirm(
         t("移到回收站？", "移到資源回收筒？", "Move to trash?") +
@@ -1216,6 +1270,8 @@ function App() {
             <button
               disabled={run?.thread === x.id}
               onClick={() => {
+                if (x.search)
+                  void invoke("close_browser", { thread: x.id }).catch(fail);
                 patch(x.id, { archive: true });
                 options("");
                 if (c?.id === x.id) start();
@@ -1666,14 +1722,18 @@ function App() {
                             )}
                           </details>
                         )}
-                        {live && m.ask && (
-                          <ApprovalCard
-                            key={m.ask.ticket}
-                            ask={m.ask}
-                            t={t}
-                            fail={fail}
-                          />
-                        )}
+                        {live &&
+                          m.ask &&
+                          (m.ask.action !== "takeover" ||
+                            !browserName ||
+                            !c.search) && (
+                            <ApprovalCard
+                              key={m.ask.ticket}
+                              ask={m.ask}
+                              t={t}
+                              fail={fail}
+                            />
+                          )}
                         {live && !m.text && !m.ask && (
                           <span className="busy">
                             {t(
@@ -1880,6 +1940,18 @@ function App() {
               )}
             </div>
             <section className="compose">
+              {browserName && c.search && c.mode !== "read" && (
+                <BrowserBar
+                  key={c.id}
+                  thread={c.id}
+                  name={browserName}
+                  busy={!!run}
+                  ask={currentRun ? run?.msg.ask : null}
+                  manual={manualBrowser}
+                  t={t}
+                  fail={fail}
+                />
+              )}
               <div className="entry">
                 {c.image && (
                   <div className="row">
@@ -1981,8 +2053,13 @@ function App() {
                                 : d.prefs?.endpoint || "SearXNG") +
                             " ?",
                         )
-                      )
+                      ) {
+                        if (!search)
+                          void invoke("close_browser", { thread: c.id }).catch(
+                            fail,
+                          );
                         patch(c.id, { search });
+                      }
                     }}
                   >
                     <option value="">{t("联网关", "連網關", "Web off")}</option>
@@ -2045,7 +2122,13 @@ function App() {
                       disabled={!!run}
                       aria-label={t("权限", "權限", "Permissions")}
                       value={c.mode || "auto"}
-                      onChange={(e) => patch(c.id, { mode: e.target.value })}
+                      onChange={(e) => {
+                        if (e.target.value === "read" && c.search)
+                          void invoke("close_browser", { thread: c.id }).catch(
+                            fail,
+                          );
+                        patch(c.id, { mode: e.target.value });
+                      }}
                     >
                       <option value="auto">
                         {t("工作区自动", "工作區自動", "Auto")}

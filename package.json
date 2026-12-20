@@ -1,7 +1,7 @@
 {
   "name": "aether-desktop",
   "private": true,
-  "version": "1.0.0-rc.4",
+  "version": "1.0.0-rc.5",
   "scripts": {
     "build": "tsc --noEmit && node scripts/build.mjs",
     "test": "python scripts/check_no_emoji.py ui && npm run build && node tests/ui.mjs && node tests/reader.cjs",

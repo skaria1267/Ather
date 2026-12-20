@@ -828,6 +828,12 @@ footer {
   border-left: 4px solid #bf8a24;
   box-shadow: var(--shadow);
 }
+.redirect-review {
+  overflow-wrap: anywhere;
+}
+.redirect-review strong {
+  color: var(--text);
+}
 .approve b {
   color: var(--danger);
 }
@@ -1301,4 +1307,28 @@ footer {
   padding: 10px;
   border-radius: 8px;
   background: var(--sub);
+}
+
+.browser-bar {
+  max-width: 820px;
+  margin: 0 auto 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.browser-bar small,
+.browser-bar select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: min(45vw, 320px);
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.browser-bar > small {
+  display: block;
+  margin: 6px 0;
+  max-width: 100%;
+  white-space: normal;
 }

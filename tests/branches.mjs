@@ -44,6 +44,30 @@ try {
       transformCallback: () => 1,
       invoke: async (cmd, a) => {
         switch (cmd) {
+          case "browser_sessions":
+            return window.browserSites || [];
+          case "close_browser":
+            window.browserSites = [];
+            return;
+          case "manual_browser": {
+            window.manualOrigin = a.origin;
+            for (const action of ["takeover", "browser_draft"]) {
+              a.channel.onmessage({
+                ask: {
+                  action,
+                  detail: { text: "Manual sample" },
+                  ticket: action,
+                  target: "local",
+                  folder: "",
+                  model: "a",
+                },
+              });
+              const approved = await new Promise((r) => (window.resume = r));
+              if (!approved) throw "denied";
+              a.channel.onmessage({ ask: null });
+            }
+            return "Manual sample";
+          }
           case "browser_dns_check":
             window.dnsTarget = a.domain;
             if (a.domain === "www.bing.com") throw "browser_virtual";
@@ -520,6 +544,45 @@ try {
         }),
       n,
     );
+  for (const allow of [false, true]) {
+    await page.evaluate((allow) => {
+      window.decision = null;
+      window.resume = (value) => {
+        window.decision = value;
+        window.feed.onmessage({ ask: null });
+      };
+      window.feed.onmessage({
+        ask: {
+          ticket: "hop-" + allow,
+          action: "browser_redirect_review",
+          model: "a",
+          target: "https://sample.example",
+          folder: "",
+          detail: {
+            browser: "msedge",
+            action: "read",
+            hop: 1,
+            from: "https://www.example.org",
+            to: "https://other.example",
+            url: "https://other.example/?q=redirect-private-marker",
+          },
+        },
+      });
+    }, allow);
+    const card = page.locator(".redirect-review");
+    await card.waitFor();
+    assert.match(await card.innerText(), /https:\/\/other\.example/);
+    assert.equal(await card.locator("pre").isVisible(), false);
+    await card.locator("summary").click();
+    assert.match(
+      await card.locator("pre").innerText(),
+      /redirect-private-marker/,
+    );
+    await btn(allow ? "Open new site once" : "Deny").click();
+    await card.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => window.decision), allow);
+  }
+  console.log("PASS: redirect preview, explicit accept and deny (mock IPC)");
   await emit(30);
   await atBottom();
   await page.mouse.move(620, 230);
@@ -549,6 +612,11 @@ try {
   await page.getByText("Final answer", { exact: true }).waitFor();
   await atBottom();
   assert.equal(await feed.locator("article").count(), 8);
+  assert.ok(
+    !(await page.evaluate(() =>
+      localStorage.state.includes("redirect-private-marker"),
+    )),
+  );
   await feed.focus();
   await page.keyboard.press("Home");
   await page.waitForFunction(
@@ -560,6 +628,23 @@ try {
     "PASS: long history, resize, scroll during streaming, keyboard, jump, restart, reasoning, browser-only chat (mock IPC)",
   );
   await page.setViewportSize({ width: 1320, height: 810 });
+  await page.evaluate(() => (window.browserSites = ["https://other.example"]));
+  await btn("Take control").click();
+  await btn("Hand back to AI").click();
+  await btn("Add to draft").click();
+  await page.waitForFunction(() =>
+    document.querySelector(".compose textarea").value.includes("Manual sample"),
+  );
+  assert.equal(
+    await page.evaluate(() => window.manualOrigin),
+    "https://other.example",
+  );
+  await btn("Close browser").click();
+  await page.locator(".browser-bar").waitFor({ state: "detached" });
+  await page.locator(".compose textarea").fill("");
+  console.log(
+    "PASS: visible session, manual handoff, review to draft without model, close",
+  );
   await btn("Settings").click();
   await btn("Local apps").click();
   assert.equal(await page.evaluate(() => window.dnsTarget), undefined);

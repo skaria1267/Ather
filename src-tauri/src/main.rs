@@ -339,6 +339,11 @@ async fn chat(
                         | "browser_launch"
                         | "browser_component"
                         | "browser_control"
+                        | "browser_redirect"
+                        | "browser_redirect_limit"
+                        | "browser_redirect_loop"
+                        | "browser_busy"
+                        | "browser_closed"
                         | "web_redirect"
                         | "browser_config"
                         | "browser_missing"
@@ -389,6 +394,11 @@ fn main() {
             });
             Ok(())
         })
+        .on_window_event(|_, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = host::sessions::close_browser(None);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             load,
             save,
@@ -421,6 +431,9 @@ fn main() {
             agent::journal,
             host::scan_apps,
             host::browser_dns_check,
+            host::sessions::browser_sessions,
+            host::sessions::close_browser,
+            agent::manual_browser,
             host::app_status,
             files::artifact
         ])

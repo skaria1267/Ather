@@ -142,6 +142,11 @@ pub fn pending(db: &Connection, thread: &str, root: &str) -> Result<Vec<String>>
                             | "browser_component"
                             | "browser_missing"
                             | "browser_control"
+                            | "browser_redirect"
+                            | "browser_redirect_limit"
+                            | "browser_redirect_loop"
+                            | "browser_busy"
+                            | "browser_closed"
                             | "web_redirect"
                     ) =>
             {

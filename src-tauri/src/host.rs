@@ -1,3 +1,4 @@
+pub mod sessions;
 use super::{files, json, Result, Value};
 use std::{
     io::{Read, Write},
@@ -113,13 +114,7 @@ async fn process(dir: &Path, cmd: Command, input: String, seconds: u64) -> Resul
 async fn run_child(dir: &Path, cmd: Command, input: String, seconds: u64) -> Result<Value> {
     stream_child(dir, cmd, input, seconds, None).await
 }
-async fn stream_child(
-    dir: &Path,
-    mut cmd: Command,
-    input: String,
-    seconds: u64,
-    live: Option<tauri::ipc::Channel<Value>>,
-) -> Result<Value> {
+fn child_env(dir: &Path, cmd: &mut Command) -> Result<()> {
     cmd.current_dir(dir)
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
@@ -154,6 +149,16 @@ async fn stream_child(
         ])
         .map_err(|_| "blocked")?,
     );
+    Ok(())
+}
+async fn stream_child(
+    dir: &Path,
+    mut cmd: Command,
+    input: String,
+    seconds: u64,
+    live: Option<tauri::ipc::Channel<Value>>,
+) -> Result<Value> {
+    child_env(dir, &mut cmd)?;
     let mut child = cmd.spawn().map_err(|_| "missing")?;
     let job = attach(&child).map_err(|e| {
         let _ = child.kill();
@@ -324,6 +329,57 @@ fn browser_diagnostic_contract() {
         "browser_legacy"
     );
 }
+// Consume the private proposal before any file is written. Never return raw
+// child output, including the candidate URL, as an error or tool result.
+fn redirect_proposal(report: &Value, action: &str) -> Option<Value> {
+    if report["exit"] != 2
+        || !matches!(action, "read" | "links" | "takeover")
+        || browser_failure(report) != "browser_redirect"
+    {
+        return None;
+    }
+    let payload: Value = serde_json::from_str(report["stdout"].as_str()?).ok()?;
+    let dest = super::web::valid(payload["redirect"].as_str()?).ok()?;
+    let host = dest.domain()?;
+    if dest.fragment().is_some() || host.ends_with(".localhost") || host.ends_with(".local") {
+        return None;
+    }
+    dns_target(host).ok()?;
+    Some(json!({"redirect":dest.as_str()}))
+}
+
+#[test]
+fn private_redirect_contract() {
+    let report = |url: &str| {
+        json!({"exit":2, "stderr":"AETHER_BRIDGE:browser_redirect",
+        "stdout":json!({"redirect":url,"ignored":"private"}).to_string()})
+    };
+    let good = "https://other.example/search?q=abc";
+    for action in ["read", "links", "takeover"] {
+        assert_eq!(
+            redirect_proposal(&report(good), action),
+            Some(json!({"redirect":good}))
+        );
+    }
+    for action in ["submit", "follow", "locate", "download"] {
+        assert!(redirect_proposal(&report(good), action).is_none());
+    }
+    for bad in [
+        "http://other.example",
+        "https://name@other.example",
+        "https://other.example:444",
+        "https://localhost",
+        "https://127.0.0.1",
+        "https://intranet.local",
+        "https://other.example/#secret",
+    ] {
+        assert!(redirect_proposal(&report(bad), "read").is_none());
+    }
+    let mut wrong = report(good);
+    wrong["exit"] = json!(1);
+    assert!(redirect_proposal(&wrong, "read").is_none());
+}
+
 pub async fn browse(
     dir: Option<&Path>,
     url: &str,
@@ -333,7 +389,8 @@ pub async fn browse(
     selector: &str,
     submission: Option<Value>,
     manual: &str,
-    interaction: Option<(&Path, bool)>,
+    interaction: Option<(&Path, bool, bool)>,
+    thread: &str,
 ) -> Result<Value> {
     if (action == "submit") != submission.is_some()
         || (dir.is_none() && matches!(action, "download" | "submit"))
@@ -347,7 +404,7 @@ pub async fn browse(
     }
     if !matches!(
         action,
-        "read" | "locate" | "download" | "takeover" | "submit" | "links" | "follow"
+        "read" | "locate" | "download" | "takeover" | "submit" | "links" | "follow" | "current"
     ) || selector.len() > 350
         || (matches!(action, "locate" | "download" | "follow") && selector.trim().is_empty())
     {
@@ -364,26 +421,29 @@ pub async fn browse(
     let temp = tempfile::tempdir().map_err(|_| "storage")?;
     let download = temp.path().join("download.pdf");
     let shot = temp.path().join("page.png");
-    let interactive = interaction.is_some_and(|(_, session)| session) && action == "takeover";
-    let control = interaction.map(|(path, _)| path);
-    let profile = if interactive {
-        let origin = u.origin().ascii_serialization();
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("storage")?)
-            .join("com.skaria1267.aether")
-            .join("sessions-web")
-            .join(channel)
-            .join(files::hash(origin.as_bytes()))
+    let current = interaction.is_some_and(|(_, resume, _)| resume);
+    let persist = interaction.is_some_and(|(_, _, persist)| persist);
+    let control = interaction.map(|(path, _, _)| path);
+    let data = json!({"persist":persist,"reviewRedirect":matches!(action,"read"|"links"|"takeover"),"control":control,"current":current,
+        "profile":temp.path().join("profile"),"exe":exe,"channel":channel,"url":u.as_str(),
+        "wait":wait.min(60),"shot":shot,"action":action,"selector":selector,"download":download,"submission":submission});
+    let mut result = if matches!(action, "submit" | "download") {
+        process(base, cmd, data.to_string(), 110).await?
     } else {
-        temp.path().join("profile")
+        sessions::request(
+            thread,
+            &u.origin().ascii_serialization(),
+            base,
+            cmd,
+            data,
+            if action == "takeover" { 680 } else { 110 },
+        )
+        .await?
     };
-    let mut result = process(
-        base,
-        cmd,
-        json!({"control":control,"interactive":interactive,"profile":profile,"exe":exe,"channel":channel,"url":u.as_str(),"wait":wait.min(60),"shot":shot,"action":action,"selector":selector,"download":download,"submission":submission}).to_string(),
-        if action=="takeover"{660}else{110},
-    )
-    .await?;
     if result["exit"] != 0 {
+        if let Some(proposal) = redirect_proposal(&result, action) {
+            return Ok(proposal);
+        }
         return Err(browser_failure(&result));
     }
     if let Some(dir) = dir {

@@ -259,6 +259,16 @@ export const errorText = (e: string, n: number) => {
       "瀏覽器已啟動，頁面載入失敗。請檢查網路、憑證與目標網址。",
       "Browser started but navigation failed. Check connectivity, certificate and URL.",
     ],
+    browser_redirect_loop: [
+      "页面跳回已访问的站点或超过两次跨站跳转，已停止。请核实最终网址。",
+      "頁面跳回已造訪的網站或超過兩次跨站跳轉，已停止。請核對最終網址。",
+      "Stopped after a repeated site or more than two cross-origin redirects. Verify the final URL.",
+    ],
+    browser_redirect_limit: [
+      "本次联网次数已用完，未打开跳转目标。请核对联网次数上限。",
+      "本次連網次數已用完，未開啟跳轉目標。請核對連網次數上限。",
+      "Web request limit reached. The redirect was not opened. Check your web budget.",
+    ],
     browser_redirect: [
       "页面跳转到其他来源，已停止。请核实最终网址并单独授权。",
       "頁面跳轉到其他來源，已停止。請核實最終網址並單獨授權。",
@@ -273,6 +283,11 @@ export const errorText = (e: string, n: number) => {
       "浏览器已启动，网页加载超时。",
       "瀏覽器已啟動，網頁載入逾時。",
       "Browser started but the page load timed out.",
+    ],
+    browser_busy: [
+      "浏览器正在使用、配置已更改或窗口数达到上限。请结束当前操作或关闭闲置窗口。",
+      "瀏覽器正在使用、設定已變更或視窗數已達上限。請結束目前操作或關閉閒置視窗。",
+      "Browser busy, settings changed or window limit reached. Finish the action or close unused windows.",
     ],
     browser_closed: [
       "浏览器窗口已关闭或接管已超时。",

@@ -2,6 +2,11 @@
 
 ## 2026-12-20 开发分支
 
+### rc.5 窗口复用与接管
+
+- 修改 scripts/reader.cjs、Rust host/sessions、agent、main 和 resume、聊天与授权组件及三种语言提示、工作流与版本配置。按聊天和来源管理隔离窗口。同源 POST 拒绝后恢复接管，新增 current 当前页、跨站二次授权、手动预览后加入草稿和关闭入口。
+- npm test、CHROME_BIN 指向云端 Chromium 的 node tests/branches.mjs 通过。测试用离线 HTML 和独立浏览器进程模拟站点，在同一窗口完成接管、拒绝提交、读取新内容、检查密码页、302 和脚本跳转。界面回放使用模拟 Tauri IPC。详情见 TESTING.md。待核实 Windows CI、真实知网验证与用户网络。
+
 ### rc.4 浏览器诊断
 
 - [Windows 构建 944edb0](https://github.com/skaria1267/Ather/actions/runs/50603283044) 和 [rc.4 发布](https://github.com/skaria1267/Ather/releases/tag/v1.0.0-rc.4) 已完成。27 项 Rust 用例、前端回放、中文路径启动、安装升级卸载通过。解压后使用随包运行环境和实际 Edge、Chrome 分别读取离线测试页正文和链接，4 项通过。发布后重新下载的四个文件均通过 SHA-256 校验。以上不代表真实必应访问已验证。

@@ -93,6 +93,7 @@ struct Run<'a> {
     searches: u32,
     submitted: bool,
     remember: bool,
+    local_review: bool,
 }
 impl Run<'_> {
     fn event(&self, mut e: Value) -> Result<()> {
@@ -157,14 +158,30 @@ impl Run<'_> {
                 .as_u64()
                 .filter(|i| (1..=12).contains(i))
                 .ok_or("blocked")?;
-            tokio::time::timeout(
+            let pending = format!("{}:{}", self.id, self.serial + 1);
+            let approved = match tokio::time::timeout(
                 std::time::Duration::from_secs(85),
                 self.ask("site_post", detail),
             )
             .await
-            .map_err(|_| "timeout")??;
+            {
+                Ok(Ok(())) => true,
+                Ok(Err(e)) if e == "denied" => false,
+                Ok(Err(e)) => return Err(e),
+                Err(_) => {
+                    self.store
+                        .pending
+                        .lock()
+                        .map_err(|_| "storage")?
+                        .remove(&pending);
+                    self.event(
+                        json!({"kind":"site_post","allowed":false,"timeout":true,"ticket":pending}),
+                    )?;
+                    false
+                }
+            };
             let tmp = control.join("answer");
-            std::fs::write(&tmp, b"allow").map_err(|_| "storage")?;
+            std::fs::write(&tmp, if approved { "allow" } else { "deny" }).map_err(|_| "storage")?;
             std::fs::rename(tmp, control.join(format!("answer-{n}"))).map_err(|_| "storage")?;
         }
     }
@@ -197,7 +214,20 @@ impl Run<'_> {
                         if office {
                             tokio::time::timeout(std::time::Duration::from_secs(300),self.ask("office_wait",json!({"seconds":300}))).await.map_err(|_|"timeout")??;
                         }else{
-                            tokio::time::timeout(std::time::Duration::from_secs(600),self.handoff(control)).await.map_err(|_|"timeout")??;
+                            // Watch browser exit, redirect and user decisions concurrently.
+                            // If the page left this origin discard the last pending ticket.
+                            let ended=tokio::select! {
+                                output=&mut task=>Some(output),
+                                answer=tokio::time::timeout(std::time::Duration::from_secs(610), self.handoff(control))=>{
+                                    answer.map_err(|_|"browser_timeout")??;
+                                    None
+                                }
+                            };
+                            if let Some(result)=ended {
+                                self.store.pending.lock().map_err(|_|"storage")?.remove(&format!("{}:{}",self.id,self.serial));
+                                self.chan.send(json!({"ask":null})).map_err(|_|"stopped")?;
+                                return result;
+                            }
                         }
                     }
                 }
@@ -407,6 +437,7 @@ impl Run<'_> {
                 Some(data),
                 &self.o.browser_path,
                 None,
+                &self.o.thread,
             )
             .await
             .map_err(|_| "uncertain")?;
@@ -435,8 +466,24 @@ impl Run<'_> {
             if name == "browser_action" && s(&args["action"]) == "submit" {
                 return Err("blocked".into());
             }
+            let current_tab = name == "browser_action"
+                && (s(&args["action"]) == "current"
+                    || (s(&args["action"]) == "takeover"
+                        && (self.local_review || s(&args["url"]).is_empty())));
+            let mut url = s(&args["url"]).to_string();
+            if current_tab {
+                let sites = host::sessions::browser_sessions(self.o.thread.clone())?;
+                if url.is_empty() {
+                    url = sites.first().ok_or("browser_closed")?.clone();
+                }
+                let origin = web::valid(&url)?.origin().ascii_serialization();
+                if !sites.contains(&origin) {
+                    return Err("browser_closed".into());
+                }
+                url = origin;
+            }
             if name != "web_search" {
-                check_domain(s(&args["url"]), &self.o.domains)?;
+                check_domain(&url, &self.o.domains)?;
             }
             if name == "web_search"
                 && self.o.max_cost > 0.
@@ -454,7 +501,7 @@ impl Run<'_> {
                 {
                     return Err("blocked".into());
                 }
-                let url = s(&args["url"]);
+                let url = url.as_str();
                 let (action, selector) = if name == "browser_action" {
                     (s(&args["action"]), s(&args["selector"]))
                 } else {
@@ -462,36 +509,81 @@ impl Run<'_> {
                 };
                 if folder.is_some() {
                     self.check_path("outputs")?;
-                } else if !matches!(action, "read" | "locate" | "links" | "follow" | "takeover") {
+                } else if !matches!(
+                    action,
+                    "read" | "locate" | "links" | "follow" | "takeover" | "current"
+                ) {
                     return Err("blocked".into());
                 }
-                self.ask(
-                    "browser",
-                    json!({"url":url,"browser":self.o.browser,"exe":self.o.browser_path,"seconds":if action=="takeover"{600}else{self.o.wait},"action":action,"selector":selector}),
-                )
-                .await?;
-                let control = tempfile::tempdir().map_err(|_| "storage")?;
+                let existing = host::sessions::browser_sessions(self.o.thread.clone())?
+                    .contains(&web::valid(url)?.origin().ascii_serialization());
+                if !self.local_review {
+                    self.ask(
+                        "browser",
+                        json!({"url":url,"currentTab":current_tab,"reuseWindow":existing,"browser":self.o.browser,"exe":self.o.browser_path,"seconds":if action=="takeover"{600}else{self.o.wait},"action":action,"selector":selector}),
+                    ).await?;
+                }
                 let channel = self.o.browser.clone();
                 let manual = self.o.browser_path.clone();
-                let task = host::browse(
-                    folder,
-                    url,
-                    &channel,
-                    self.o.wait,
-                    action,
-                    selector,
-                    None,
-                    &manual,
-                    Some((control.path(), self.remember)),
-                );
-                let v = self.bridge(task, control.path(), false).await?;
+                let thread = self.o.thread.clone();
+                let mut current = web::valid(url)?;
+                let mut visited = vec![current.origin().ascii_serialization()];
+                let v = loop {
+                    let control = tempfile::tempdir().map_err(|_| "storage")?;
+                    let task = host::browse(
+                        folder,
+                        current.as_str(),
+                        &channel,
+                        self.o.wait,
+                        action,
+                        selector,
+                        None,
+                        &manual,
+                        Some((
+                            control.path(),
+                            current_tab && visited.len() == 1,
+                            self.remember
+                                && action == "takeover"
+                                && !existing
+                                && visited.len() == 1,
+                        )),
+                        &thread,
+                    );
+                    let result = self.bridge(task, control.path(), false).await?;
+                    let Some(candidate) = result["redirect"].as_str() else {
+                        break result;
+                    };
+                    let next = checked_redirect(candidate, &visited, &self.o, self.searches)?;
+                    let origin = next.origin().ascii_serialization();
+                    self.ask(
+                        "browser_redirect_review",
+                        json!({
+                            "from":current.origin().ascii_serialization(), "to":origin,
+                            "url":next.as_str(),"browser":channel,"action":action,
+                            "hop":visited.len(),"seconds":self.o.wait
+                        }),
+                    )
+                    .await?;
+                    self.searches += 1;
+                    visited.push(origin);
+                    current = next;
+                };
                 if folder.is_some() {
                     self.record_file(&v["file"], false)?;
                     self.record_file(&v["download"], false)?;
                 }
-                self.ask("return", json!({"text":v["stdout"],"exit":v["exit"]}))
-                    .await?;
-                return Ok(json!({"text":v["stdout"],"exit":v["exit"],"download":v["download"]}));
+                let browser = if channel == "msedge" {
+                    "Edge"
+                } else {
+                    "Chrome"
+                };
+                self.ask(
+                    if self.local_review {"browser_draft"}else{"return"},
+                    json!({"browser":browser,"site":current.origin().ascii_serialization(),"text":v["stdout"],"exit":v["exit"]}),
+                ).await?;
+                return Ok(
+                    json!({"browser":browser,"text":v["stdout"],"exit":v["exit"],"download":v["download"]}),
+                );
             }
             let search = name == "web_search";
             if search && self.o.search != "searx" {
@@ -679,6 +771,114 @@ impl Run<'_> {
     }
 }
 
+// User-initiated takeover never makes a model request. The review can only
+// copy the current text into an editable draft. No file or general tool IPC.
+#[tauri::command]
+pub async fn manual_browser(
+    store: tauri::State<'_, Store>,
+    id: String,
+    provider: String,
+    model: String,
+    mut options: Options,
+    origin: String,
+    channel: Channel<Value>,
+) -> Result<String> {
+    if options.search.is_empty()
+        || options.mode != "auto"
+        || options.thread.is_empty()
+        || !matches!(options.browser.as_str(), "msedge" | "chrome")
+    {
+        return Err("browser_config".into());
+    }
+    let (p, _) = store.read(&provider)?;
+    options.search = "browser".into();
+    options.folder.clear();
+    let (tx, rx) = oneshot::channel();
+    {
+        let mut runs = store.runs.lock().map_err(|_| "storage")?;
+        if runs.contains_key(&id) {
+            return Err("conflict".into());
+        }
+        runs.insert(id.clone(), tx);
+    }
+    let mut run = Run {
+        store: &store,
+        id: &id,
+        p: &p,
+        model: &model,
+        chan: &channel,
+        o: options,
+        dir: None,
+        num: 0,
+        serial: 0,
+        approved: HashMap::new(),
+        generated: HashMap::new(),
+        searches: 0,
+        submitted: false,
+        remember: false,
+        local_review: true,
+    };
+    let args = json!({"action":"takeover","url":origin,"selector":""});
+    let result = tokio::select! {biased;
+        _=rx=>Err("stopped".into()),
+        r=run.tool("browser_action",&args)=>r
+    };
+    store.runs.lock().map_err(|_| "storage")?.remove(&id);
+    store
+        .pending
+        .lock()
+        .map_err(|_| "storage")?
+        .retain(|k, _| !k.starts_with(&format!("{id}:")));
+    run.event(json!({"kind":"manual_browser","error":result.as_ref().err()}))?;
+    let value = result?;
+    Ok(s(&value["text"]).to_string())
+}
+
+fn checked_redirect(
+    raw: &str,
+    visited: &[String],
+    opts: &Options,
+    searches: u32,
+) -> Result<reqwest::Url> {
+    check_domain(raw, &opts.domains)?;
+    let next = web::valid(raw)?;
+    if visited.len() >= 3 || visited.contains(&next.origin().ascii_serialization()) {
+        return Err("browser_redirect_loop".into());
+    }
+    if searches >= opts.budget.clamp(1, 10) {
+        return Err("browser_redirect_limit".into());
+    }
+    Ok(next)
+}
+
+#[test]
+fn redirect_rechecks_domain_budget_and_loop() {
+    let opts = Options {
+        domains: vec!["example.org".into()],
+        budget: 3,
+        ..Default::default()
+    };
+    let seen = vec!["https://example.org".to_string()];
+    let next = "https://www.example.org/";
+    assert!(checked_redirect(next, &seen, &opts, 1).is_ok());
+    assert_eq!(
+        checked_redirect("https://example.org/a", &seen, &opts, 1).unwrap_err(),
+        "browser_redirect_loop"
+    );
+    assert_eq!(
+        checked_redirect("https://badexample.org/", &seen, &opts, 1).unwrap_err(),
+        "web_domain"
+    );
+    assert_eq!(
+        checked_redirect(next, &seen, &opts, 3).unwrap_err(),
+        "browser_redirect_limit"
+    );
+    assert_eq!(
+        checked_redirect(next, &vec![seen[0].clone(); 3], &opts, 1).unwrap_err(),
+        "browser_redirect_loop"
+    );
+}
+
 fn check_domain(raw: &str, domains: &[String]) -> Result<()> {
     let u = web::valid(raw).map_err(|_| "web_url")?;
     let host = u.host_str().ok_or("address")?;
@@ -747,7 +947,7 @@ pub(crate) fn definitions(o: &Options, p: &str) -> Vec<Value> {
                 if o.forms && o.search != "browser" {
                     add("browser_submit","Only at the explicit user request, submit one public, unauthenticated same-origin POST form. url is page, endpoint is exact form action, fields a JSON string of string values. path must be empty or an artifact made this run for the file field. No credentials. Never retry.",&["url","endpoint","fields","path"])
                 }
-                add("browser_action","Open public HTTPS in a visible dedicated browser. action locate reads one CSS selector, download saves a same-origin PDF link, links lists same-origin links, follow opens one same-origin anchor matching a CSS selector, takeover hands control to the user for up to ten minutes until resumed in chat. Use empty selector for links or takeover. Never request credentials or submit anything.",&["url","action","selector"]);
+                add("browser_action","Open public HTTPS in a visible dedicated browser. action locate reads one CSS selector, download saves a same-origin PDF link, links lists same-origin links, follow opens one same-origin anchor matching a CSS selector, takeover waits for the user to press Hand back to AI. Use an empty url to take over the existing tab. Action current with empty url and selector reads the live page without navigating. Never ask the user to send a chat message to resume. Use empty selector for links or takeover. Never request credentials or submit anything.",&["url","action","selector"]);
                 add("browse_page","Read a public HTTPS page in the dedicated visible browser and save a screenshot locally. User approval needed.",&["url"]);
             }
         }
@@ -757,7 +957,7 @@ pub(crate) fn definitions(o: &Options, p: &str) -> Vec<Value> {
         && o.folder.is_empty()
         && matches!(o.browser.as_str(), "chrome" | "msedge")
     {
-        add("browser_action","Open a public HTTPS URL in the visible local browser. Action links lists links, locate reads a CSS selector, follow opens one same-origin link by CSS selector, takeover pauses for the user to search or navigate manually. Use an empty selector for links or takeover. No download or form submission.",&["url","action","selector"]);
+        add("browser_action","Open a public HTTPS URL in the visible local browser. Action links lists links, locate reads a CSS selector, follow opens one same-origin link by CSS selector, takeover waits for the user to press Hand back to AI. Use empty url to take over an existing tab. Action current with empty url and selector reads the live page without navigating. Never ask for a chat message to resume. Use an empty selector for links or takeover. No download or form submission.",&["url","action","selector"]);
         add("browse_page","Open and read a public HTTPS URL using the visible local browser after user approval. Screenshot is temporary.",&["url"]);
     }
     if !o.search.is_empty() && o.search != "browser" {
@@ -907,6 +1107,7 @@ pub async fn execute(
         searches: 0,
         submitted: false,
         remember: false,
+        local_review: false,
     };
     let mut body = payload(&p, model.clone(), history, prompt, p.stream)?;
     let tools = definitions(&run.o, &p.protocol);
@@ -1076,6 +1277,8 @@ pub async fn execute(
                             | "browser_legacy"
                             | "browser_missing"
                             | "browser_redirect"
+                            | "browser_redirect_loop"
+                            | "browser_redirect_limit"
                             | "browser_navigation"
                             | "browser_tls"
                             | "browser_connection"
@@ -1085,6 +1288,7 @@ pub async fn execute(
                             | "browser_timeout"
                             | "browser_sensitive"
                             | "browser_closed"
+                            | "browser_busy"
                             | "browser_capture"
                             | "web_redirect"
                             | "conflict"
