@@ -46,6 +46,29 @@ pub fn preview(data: &[u8]) -> Result<String> {
         .take(24000)
         .collect())
 }
+// Rebuild a data-only workbook. Never open an arbitrary spreadsheet in Excel.
+pub fn data_copy(data: &[u8]) -> Result<Vec<u8>> {
+    use calamine::Data;
+    let mut book = Xlsx::new(Cursor::new(data)).map_err(bad)?;
+    let sheet = book.worksheet_range_at(0).ok_or("format")?.map_err(bad)?;
+    let (r, c) = sheet.start().ok_or("format")?;
+    if sheet.height() + r as usize > 5002 || sheet.width() + c as usize > 80 {
+        return Err("size".into());
+    }
+    let mut rows = vec![vec![json!("")]; r as usize];
+    for line in sheet.rows() {
+        let mut row = vec![json!(""); c as usize];
+        for v in line {
+            row.push(match v {
+                Data::Int(x) => json!(x),
+                Data::Float(x) => json!(x),
+                _ => json!(v.to_string()),
+            });
+        }
+        rows.push(row);
+    }
+    workbook(&rows)
+}
 fn workbook(rows: &[Vec<Value>]) -> Result<Vec<u8>> {
     use rust_xlsxwriter::{Color, Format, Workbook};
     if rows.is_empty() || rows.len() > 5002 {

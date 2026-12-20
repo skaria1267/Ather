@@ -31,6 +31,14 @@ type FileInfo = {
   preview?: string[][];
 };
 export type Log = {
+  report?: {
+    application: string;
+    revisions?: number;
+    pages?: number;
+    changes: number;
+    warnings?: { slide: number; shape: number }[];
+    cells?: { cell: string; formula: string }[];
+  };
   change?: number;
   kind: string;
   time: number;
@@ -185,10 +193,25 @@ export function ApprovalCard({
       "僅關聯現有檔案並傳送檔名、大小及雜湊，不傳送正文。",
       "Attach an existing file and share name, size and hash only.",
     ),
+    takeover: t(
+      "浏览器已交给你。完成操作并离开敏感页面后，点继续以截图并预览回传内容。",
+      "瀏覽器已交給你。完成操作並離開敏感頁面後，點繼續以截圖並預覽回傳內容。",
+      "You control the browser. Leave sensitive pages before continuing to capture and review the text.",
+    ),
+    office_wait: t(
+      "请检查 Office 窗口，处理可能的弹窗。请勿启用宏或外部连接。处理后点继续。",
+      "請檢查 Office 視窗並處理可能的彈窗。請勿啟用巨集或外部連線。處理後點繼續。",
+      "Check Office for prompts. Do not enable macros or external connections. Continue when ready.",
+    ),
+    resume_write: t(
+      "恢复任务将新建以下文件，请核对尚未执行。",
+      "繼續工作將新增以下檔案，請核對尚未執行。",
+      "Verify that this new output has not already been created.",
+    ),
     template: t(
-      "仅允许你信任的本地模板。将在 Office 打开临时副本并生成修订版。",
-      "僅允許你信任的本機範本。將在 Office 開啟暫存副本並產生修訂版。",
-      "Only allow a trusted local template. Office will open a temporary copy and produce a revision.",
+      "仅允许你信任的本地模板。仅处理副本。Excel 仅使用首张表的值，不保留公式、样式或其他工作表。",
+      "僅允許你信任的本機範本。僅處理副本。Excel 只使用首張表的值，不保留公式、樣式或其他工作表。",
+      "Only allow a trusted local template. Copies only. Excel keeps first sheet values only, dropping formulas, styles and other sheets.",
     ),
     office: t(
       "使用 Office 处理副本并导出 PDF",
@@ -196,9 +219,9 @@ export function ApprovalCard({
       "Process a copy and export PDF in Office",
     ),
     browser: t(
-      "仅本次打开独立浏览器并截图。download 下载同站 PDF，takeover 可接管后点 Resume 继续",
-      "僅本次開啟獨立瀏覽器並擷取畫面。download 下載同站 PDF，takeover 可接管後按 Resume 繼續",
-      "Open dedicated browser once and capture. Download saves a same-origin PDF. In takeover, click Resume to continue.",
+      "仅本次打开独立浏览器并截图。download 下载同站 PDF，takeover 可接管后回聊天继续",
+      "僅本次開啟獨立瀏覽器並擷取畫面。download 下載同站 PDF，takeover 可接管後回對話繼續",
+      "Open dedicated browser once and capture. Download saves a same-origin PDF. Resume in chat after takeover.",
     ),
   };
   async function answer(allow: boolean) {
@@ -266,6 +289,21 @@ export function ApprovalCard({
             " s"
           : JSON.stringify(ask.detail, null, 2)}
       </pre>
+      {ask.action === "browser" &&
+        (ask.detail as any)?.action === "takeover" && (
+          <label className="jobcard">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => always(e.target.checked)}
+            />
+            {t(
+              "允许在独立站点配置中手动登录。接管期间该站可发送同源 POST 请求，包括页面脚本发起的请求。仅对可信网站启用。登录状态会保留，请在网站退出账号。",
+              "允許在獨立站點設定中手動登入。接管期間該站可傳送同源 POST 請求，包括網頁指令碼發起的請求。僅對可信網站啟用。登入狀態會保留，請在網站登出。",
+              "Use a separate per-site profile for manual sign-in. Same-origin POSTs including page scripts are allowed during handoff. Trusted sites only. Session persists until you sign out.",
+            )}
+          </label>
+        )}
       {ask.action === "read" && (
         <label>
           <input
@@ -282,7 +320,7 @@ export function ApprovalCard({
       )}
       <div className="row">
         <small>
-          {remember
+          {remember && ask.action === "read"
             ? t("项目授权", "專案授權", "Project permission")
             : t(
                 "仅限当前任务和上述范围",
@@ -292,7 +330,9 @@ export function ApprovalCard({
         </small>
         <div className="grow" />
         <button disabled={busy} onClick={() => answer(false)}>
-          {t("拒绝", "拒絕", "Deny")}
+          {["takeover", "office_wait"].includes(ask.action)
+            ? t("停止", "停止", "Stop")
+            : t("拒绝", "拒絕", "Deny")}
         </button>
         <button
           disabled={busy}
@@ -301,7 +341,9 @@ export function ApprovalCard({
           }
           onClick={() => answer(true)}
         >
-          {t("允许", "允許", "Allow")}
+          {["takeover", "office_wait"].includes(ask.action)
+            ? t("继续", "繼續", "Continue")
+            : t("允许", "允許", "Allow")}
         </button>
       </div>
     </div>
@@ -426,7 +468,42 @@ export function Trail({
         ))}
       </details>
       {logs.map((e, i) =>
-        e.file ? (
+        e.report ? (
+          <section key={i} className="jobcard">
+            <b>
+              {e.report.application} ·{" "}
+              {t("处理报告", "處理報告", "Operation report")}
+            </b>
+            <p>
+              {t("变更", "變更", "Changes")} {e.report.changes}
+              {e.report.revisions != null &&
+                " · " +
+                  t("修订", "修訂", "Revisions") +
+                  " " +
+                  e.report.revisions}
+              {e.report.pages != null &&
+                " · " +
+                  t("已导出预览", "已匯出預覽", "Previews exported") +
+                  " " +
+                  e.report.pages}
+            </p>
+            {e.report.cells?.map((v) => (
+              <small key={v.cell}>
+                {t("已复算", "已重算", "Recalculated")} {v.cell} {v.formula}
+              </small>
+            ))}
+            {e.report.warnings?.map((v, n) => (
+              <p className="danger" key={n}>
+                {t(
+                  "文字可能溢出，检查幻灯片",
+                  "文字可能溢出，檢查投影片",
+                  "Possible text overflow on slide",
+                )}{" "}
+                {v.slide} · {t("对象", "物件", "Shape")} {v.shape}
+              </p>
+            ))}
+          </section>
+        ) : e.file ? (
           <FileCard key={e.file.hash + i} e={e} t={t} fail={fail} />
         ) : e.kind === "sources" ? (
           <div className="refs" key={i}>

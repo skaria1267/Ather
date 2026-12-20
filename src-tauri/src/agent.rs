@@ -121,7 +121,7 @@ impl Run<'_> {
             .insert(ticket.clone(), tx);
         self.chan.send(json!({"ask":{"ticket":ticket,"action":action,"detail":detail,"target":self.p.base,"model":self.model,"folder":self.o.folder}})).map_err(|_|"stopped")?;
         let (allowed, remember) = rx.await.unwrap_or((false, false));
-        self.remember = remember && action == "read";
+        self.remember = remember && matches!(action, "read" | "browser");
         self.event(json!({"kind":action,"allowed":allowed,"ticket":ticket}))?;
         self.chan.send(json!({"ask":null})).map_err(|_| "stopped")?;
         if allowed {
@@ -129,6 +129,86 @@ impl Run<'_> {
         } else {
             Err("denied".into())
         }
+    }
+    // Poll only this invocation's private control directory. A dropped future closes its Job.
+    async fn bridge(
+        &mut self,
+        task: impl std::future::Future<Output = Result<Value>>,
+        control: &std::path::Path,
+        office: bool,
+    ) -> Result<Value> {
+        tokio::pin!(task);
+        let start = Instant::now();
+        let mut handled = false;
+        loop {
+            tokio::select! {
+                result=&mut task=>return result,
+                _=tokio::time::sleep(std::time::Duration::from_millis(400)), if !handled=>{
+                    let elapsed=start.elapsed().as_secs();
+                    let ready=if office {
+                        let modal=std::fs::read_to_string(control.join("window.txt")).ok()
+                            .and_then(|s|s.trim().parse::<usize>().ok())
+                            .is_some_and(|hwnd|unsafe {
+                                use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow,GetLastActivePopup};
+                                IsWindow(hwnd as _)!=0 && GetLastActivePopup(hwnd as _) as usize!=hwnd
+                            });
+                        modal || elapsed>=35
+                    } else {control.join("ready").is_file()};
+                    if ready {
+                        handled=true;
+                        let seconds=if office {300}else{600};
+                        tokio::time::timeout(std::time::Duration::from_secs(seconds),
+                          self.ask(if office {"office_wait"}else{"takeover"},json!({"seconds":seconds}))
+                        ).await.map_err(|_|"timeout")??;
+                        if !office {std::fs::write(control.join("resume"),b"1").map_err(|_|"storage")?;}
+                    }
+                }
+            }
+        }
+    }
+    async fn office_copy(
+        &mut self,
+        dir: &std::path::Path,
+        path: &str,
+        hash: &str,
+        spec: &Value,
+        template: bool,
+    ) -> Result<Value> {
+        let temp = tempfile::tempdir().map_err(|_| "storage")?;
+        let result = self
+            .bridge(
+                host::office(dir, path, hash, spec, template, temp.path()),
+                temp.path(),
+                true,
+            )
+            .await?;
+        if result["exit"] != 0 {
+            return Err("office".into());
+        }
+        for f in [&result["file"], &result["copy"]]
+            .into_iter()
+            .chain(result["pages"].as_array().into_iter().flatten())
+        {
+            self.record_file(f, false)?;
+        }
+        let mut report = result["report"].clone();
+        if template && report["cells"].is_array() {
+            // The local workbook's calculated numbers require separate outbound approval.
+            self.ask("return", report.clone()).await?;
+        }
+        let mut local = report.clone();
+        if let Some(cells) = local["cells"].as_array_mut() {
+            for item in cells {
+                item.as_object_mut().map(|obj| obj.remove("value"));
+            }
+        }
+        self.event(json!({"kind":"office_report","report":local}))?;
+        if template {
+            report.as_object_mut().map(|obj| obj.remove("sheet"));
+        }
+        Ok(
+            json!({"file":result["file"],"copy":result["copy"],"pages":result["pages"],"report":report}),
+        )
     }
     async fn permit(&mut self, paths: &[String], action: &str) -> Result<()> {
         if action == "summarize" {
@@ -288,6 +368,7 @@ impl Run<'_> {
                 "",
                 Some(data),
                 &self.o.browser_path,
+                None,
             )
             .await
             .map_err(|_| "uncertain")?;
@@ -341,20 +422,24 @@ impl Run<'_> {
                 self.check_path("outputs")?;
                 self.ask(
                     "browser",
-                    json!({"url":url,"browser":self.o.browser,"exe":self.o.browser_path,"seconds":if action=="takeover"{300}else{self.o.wait},"action":action,"selector":selector}),
+                    json!({"url":url,"browser":self.o.browser,"exe":self.o.browser_path,"seconds":if action=="takeover"{600}else{self.o.wait},"action":action,"selector":selector}),
                 )
                 .await?;
-                let v = host::browse(
+                let control = tempfile::tempdir().map_err(|_| "storage")?;
+                let channel = self.o.browser.clone();
+                let manual = self.o.browser_path.clone();
+                let task = host::browse(
                     folder,
                     url,
-                    &self.o.browser,
+                    &channel,
                     self.o.wait,
                     action,
                     selector,
                     None,
-                    &self.o.browser_path,
-                )
-                .await?;
+                    &manual,
+                    Some((control.path(), self.remember)),
+                );
+                let v = self.bridge(task, control.path(), false).await?;
                 self.record_file(&v["file"], false)?;
                 self.record_file(&v["download"], false)?;
                 self.ask("return", json!({"text":v["stdout"],"exit":v["exit"]}))
@@ -529,17 +614,7 @@ impl Run<'_> {
                     json!({"path":path,"size":data.len(),"hash":digest,"options":spec}),
                 )
                 .await?;
-                let result = host::office(&dir, path, &digest, &spec, true).await?;
-                if result["exit"] != 0 {
-                    return Err("office".into());
-                }
-                for f in [&result["file"], &result["copy"]] {
-                    self.record_file(f, false)?;
-                }
-                for f in result["pages"].as_array().into_iter().flatten() {
-                    self.record_file(f, false)?;
-                }
-                Ok(json!({"file":result["file"],"copy":result["copy"],"pages":result["pages"]}))
+                self.office_copy(&dir, path, &digest, &spec, true).await
             }
             "office_export" | "office_edit" if write && self.o.office => {
                 let h = self.generated.get(path).ok_or("blocked")?.clone();
@@ -550,21 +625,7 @@ impl Run<'_> {
                 };
                 self.ask("office", json!({"path":path,"options":spec}))
                     .await?;
-                let v = host::office(&dir, path, &h, &spec, false).await?;
-                self.record_file(&v["copy"], false)?;
-                self.record_file(&v["file"], false)?;
-                if let Some(pages) = v["pages"].as_array() {
-                    for f in pages {
-                        self.record_file(f, false)?
-                    }
-                }
-                if v["exit"] != 0 {
-                    return Err("office".into());
-                }
-                self.event(json!({"kind":"office_report","report":v["stdout"]}))?;
-                Ok(
-                    json!({"file":v["file"],"pages":v["pages"],"copy":v["copy"],"report":v["stdout"]}),
-                )
+                self.office_copy(&dir, path, &h, &spec, false).await
             }
             _ => Err("blocked".into()),
         }
@@ -629,17 +690,17 @@ pub(crate) fn definitions(o: &Options, p: &str) -> Vec<Value> {
             if o.office {
                 add(
                     "office_edit",
-                    r#"Edit a copy of an Office artifact generated this run and export PDF. options is a JSON string. DOCX use {"find":"literal","replace":"new","table":[["A","B"],["1","2"]]}; XLSX use {"cell":"B4","sum":"B2:B3","chart":"A1:B3"}; PPTX use {"find":"literal","replace":"new"}. Use existing literal text. Output DOCX tracks edits."#,
+                    r#"Edit a copy of an Office artifact generated this run and export PDF. options is a JSON string. DOCX use {"find":"literal","replace":"new","table":[["A","B"],["1","2"]]}; XLSX use {"cell":"B4","sum":"B2:B3","chart":"A1:B3"}; PPTX use {"find":"literal","replace":"new"}. DOCX and PPTX also accept replacements:[{find,replace,all:true}], Word append, PPTX slides:[{source:1,replacements:[{find,replace}]}] to build from numbered template slides. Excel supports formulas:[{cell, function, range}] using SUM, COUNT, AVERAGE, MIN or MAX, chartType line, pie, bar or column and title. Inspect warnings before claiming success."#,
                     &["path", "options"],
                 );
-                add("office_template","Use an approved local DOCX or PPTX as a template. Supply path and options as a JSON string with find and replace text; Word also supports table rows. Output a revised copy, PDF, and slide images. Never modify the template.",&["path","options"]);
+                add("office_template","Use an approved local DOCX, PPTX or first-sheet XLSX data copy as a template. The Excel data copy drops all formula logic, styles and other worksheets. Supply path and options as a JSON string per office_edit. Output a revised copy, PDF, and slide images. Never modify the template.",&["path","options"]);
                 add("office_export","Export a newly created Office file from this run to PDF using local Microsoft Office. PPT also exports PNG previews. Give returned relative path.",&["path"]);
             }
             if !o.search.is_empty() && !o.browser.is_empty() {
                 if o.forms {
                     add("browser_submit","Only at the explicit user request, submit one public, unauthenticated same-origin POST form. url is page, endpoint is exact form action, fields a JSON string of string values. path must be empty or an artifact made this run for the file field. No credentials. Never retry.",&["url","endpoint","fields","path"])
                 }
-                add("browser_action","Open public HTTPS in a visible dedicated browser. action locate reads one CSS selector, download saves a same-origin PDF link, takeover pauses up to 5 min until user resumes in Inspector (selector empty). No site submissions.",&["url","action","selector"]);
+                add("browser_action","Open public HTTPS in a visible dedicated browser. action locate reads one CSS selector, download saves a same-origin PDF link, links lists same-origin links, follow opens one same-origin anchor matching a CSS selector, takeover hands control to the user for up to ten minutes until resumed in chat. Use empty selector for links or takeover. Never request credentials or submit anything.",&["url","action","selector"]);
                 add("browse_page","Read a public HTTPS page in the dedicated visible browser and save a screenshot locally. User approval needed.",&["url"]);
             }
         }

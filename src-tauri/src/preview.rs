@@ -30,6 +30,7 @@ fn parts(bytes: &[u8], ext: &str, strict: bool) -> Result<Vec<(usize, String)>> 
             return Err("blocked".into());
         }
         let n = match ext {
+            "xlsx" if key == "xl/workbook.xml" => Some(1),
             "docx" if key == "word/document.xml" => Some(1),
             "pptx" => key
                 .strip_prefix("ppt/slides/slide")
@@ -82,7 +83,7 @@ fn parts(bytes: &[u8], ext: &str, strict: bool) -> Result<Vec<(usize, String)>> 
     Ok(out)
 }
 pub fn template(bytes: &[u8], ext: &str) -> Result<()> {
-    if !matches!(ext, "docx" | "pptx") {
+    if !matches!(ext, "docx" | "pptx" | "xlsx") {
         return Err("blocked".into());
     }
     parts(bytes, ext, true).map(|_| ())

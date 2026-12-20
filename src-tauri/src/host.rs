@@ -209,6 +209,7 @@ pub async fn browse(
     selector: &str,
     submission: Option<Value>,
     manual: &str,
+    interaction: Option<(&Path, bool)>,
 ) -> Result<Value> {
     if (action == "submit") != submission.is_some() {
         return Err("blocked".into());
@@ -220,9 +221,9 @@ pub async fn browse(
     }
     if !matches!(
         action,
-        "read" | "locate" | "download" | "takeover" | "submit"
+        "read" | "locate" | "download" | "takeover" | "submit" | "links" | "follow"
     ) || selector.len() > 350
-        || (matches!(action, "locate" | "download") && selector.trim().is_empty())
+        || (matches!(action, "locate" | "download" | "follow") && selector.trim().is_empty())
     {
         return Err("format".into());
     }
@@ -237,13 +238,28 @@ pub async fn browse(
     let temp = tempfile::tempdir().map_err(|_| "storage")?;
     let download = temp.path().join("download.pdf");
     let shot = temp.path().join("page.png");
+    let interactive = interaction.is_some_and(|(_, session)| session) && action == "takeover";
+    let control = interaction.map(|(path, _)| path);
+    let profile = if interactive {
+        let origin = u.origin().ascii_serialization();
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("storage")?)
+            .join("com.skaria1267.aether")
+            .join("sessions-web")
+            .join(channel)
+            .join(files::hash(origin.as_bytes()))
+    } else {
+        temp.path().join("profile")
+    };
     let mut result = process(
         base,
         cmd,
-        json!({"exe":exe,"channel":channel,"url":u.as_str(),"wait":wait.min(60),"shot":shot,"action":action,"selector":selector,"download":download,"submission":submission}).to_string(),
-        if action=="takeover"{300}else{110},
+        json!({"control":control,"interactive":interactive,"profile":profile,"exe":exe,"channel":channel,"url":u.as_str(),"wait":wait.min(60),"shot":shot,"action":action,"selector":selector,"download":download,"submission":submission}).to_string(),
+        if action=="takeover"{660}else{110},
     )
     .await?;
+    if result["exit"] != 0 {
+        return Err("browser".into());
+    }
     if result["exit"] == 0 {
         let bytes = std::fs::read(shot).map_err(|_| "missing")?;
         result["file"] = files::write(dir, "browser.png", &bytes, "hash")?;
@@ -263,6 +279,7 @@ pub async fn office(
     digest: &str,
     spec: &Value,
     template: bool,
+    control: &Path,
 ) -> Result<Value> {
     let data = files::read(dir, file, 32 * 1024 * 1024)?;
     if (!template && !file.starts_with("outputs/")) || files::hash(&data) != digest {
@@ -276,19 +293,56 @@ pub async fn office(
         return Err("blocked".into());
     }
     let temp = tempfile::tempdir().map_err(|_| "storage")?;
+    let data = if template && ext == "xlsx" {
+        super::docs::data_copy(&data)?
+    } else {
+        data
+    };
     std::fs::write(temp.path().join(format!("copy.{ext}")), data).map_err(|_| "storage")?;
     if !spec.is_object() || spec.to_string().len() > 16000 {
         return Err("format".into());
     }
     std::fs::write(temp.path().join("spec.json"), spec.to_string()).map_err(|_| "storage")?;
     let script = include_str!("../office.ps1").replace("EXTENSION", ext);
-    let mut result = shell(temp.path(), &script, 100).await?;
+    let script = script.replace(
+        "Join-Path $pwd 'window.txt'",
+        "Join-Path $control 'window.txt'",
+    );
+    let script = format!(
+        "$control='{}'\n{}",
+        control.to_str().ok_or("format")?.replace("'", "''"),
+        script
+    );
+    let mut cmd = Command::new(ps());
+    cmd.args(["-NoLogo","-NoProfile","-NonInteractive","-Command",r#"[Console]::InputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; & ([scriptblock]::Create([Console]::In.ReadToEnd()))"#]);
+    let mut result = process(temp.path(), cmd, script, 360).await?;
     if result["exit"] == 0 {
+        let mut report: Value = serde_json::from_slice(
+            &std::fs::read(temp.path().join("report.json")).map_err(|_| "office")?,
+        )
+        .map_err(|_| "format")?;
+        if ext == "pptx" {
+            let count = report["pages"].as_u64().ok_or("office")?;
+            if !(1..=40).contains(&count) {
+                return Err("office".into());
+            }
+            for i in 1..=count {
+                let png = std::fs::read(temp.path().join(format!("slide{i}.png")))
+                    .map_err(|_| "office")?;
+                if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    return Err("office".into());
+                }
+            }
+        }
+        if let Some(warnings) = report["warnings"].as_array_mut() {
+            warnings.truncate(128);
+        }
+        result["report"] = report;
         let pdf = std::fs::read(temp.path().join("export.pdf")).map_err(|_| "missing")?;
         if !pdf.starts_with(b"%PDF-") {
             return Err("format".into());
         }
-        result["file"] = files::write(dir, "export.pdf", &pdf, "pdf")?;
+
         if !spec.as_object().unwrap().is_empty() {
             let name = format!("revised.{ext}");
             let copy = std::fs::read(temp.path().join(&name)).map_err(|_| "missing")?;
@@ -302,8 +356,21 @@ pub async fn office(
             if archive.by_name(part).is_err() {
                 return Err("format".into());
             }
-            result["copy"] = files::write(dir, &name, &copy, "hash")?;
+            if ext == "docx" {
+                let mut xml = String::new();
+                archive
+                    .by_name(part)
+                    .map_err(|_| "format")?
+                    .take(16 * 1024 * 1024)
+                    .read_to_string(&mut xml)
+                    .map_err(|_| "format")?;
+                if !xml.contains("<w:ins ") && !xml.contains("<w:del ") {
+                    return Err("office".into());
+                }
+            }
+            result["copy"] = files::write(dir, &name, &copy, "package")?;
         }
+        result["file"] = files::write(dir, "export.pdf", &pdf, "pdf")?;
         let mut pages = vec![];
         for i in 1..=40 {
             let name = format!("slide{i}.png");

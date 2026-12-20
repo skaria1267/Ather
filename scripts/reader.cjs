@@ -1,6 +1,7 @@
 // Optional visible browser bridge. No access to the default profile.
 const { chromium } = require("playwright-core");
 const path = require("node:path");
+const fs = require("node:fs");
 const net = require("node:net");
 const dns = require("node:dns").promises;
 const blocked = new net.BlockList();
@@ -31,6 +32,8 @@ async function run() {
     submission,
     exe,
     profile,
+    control,
+    interactive,
   } = JSON.parse(input);
   const launch = exe ? { executablePath: exe } : { channel };
   if (action === "availability") {
@@ -64,35 +67,30 @@ async function run() {
     answers.some((a) => blocked.check(a.address))
   )
     throw Error("Blocked address");
-  const context = await chromium.launchPersistentContext(
-    path.join(
-      process.env.LOCALAPPDATA,
-      "com.skaria1267.aether",
-      "browser",
-      channel,
-    ),
-    {
-      ...launch,
-      headless: false,
-      chromiumSandbox: true,
-      serviceWorkers: "block",
-      acceptDownloads: false,
-      args: [
-        "--disable-background-networking",
-        "--no-proxy-server",
-        "--host-resolver-rules=MAP " +
-          target.hostname +
-          " " +
-          answers[0].address +
-          ", MAP * ~NOTFOUND",
-      ],
-    },
-  );
+  const context = await chromium.launchPersistentContext(profile, {
+    ...launch,
+    headless: false,
+    chromiumSandbox: true,
+    serviceWorkers: "block",
+    acceptDownloads: false,
+    args: [
+      "--disable-background-networking",
+      "--no-proxy-server",
+      "--host-resolver-rules=MAP " +
+        target.hostname +
+        " " +
+        answers[0].address +
+        ", MAP * ~NOTFOUND",
+    ],
+  });
   try {
+    let handling = false;
+    const manual = interactive && action === "takeover";
     await context.route("**/*", (route) => {
       const r = route.request();
       if (
-        !["GET", "HEAD"].includes(r.method()) ||
+        (!["GET", "HEAD"].includes(r.method()) &&
+          !(handling && manual && r.method() === "POST")) ||
         new URL(r.url()).origin !== target.origin
       )
         return route.abort();
@@ -183,7 +181,42 @@ async function run() {
       return;
     }
     let source = page.locator("body");
-    if (action === "takeover") await page.pause();
+    if (action === "takeover") {
+      handling = true;
+      fs.writeFileSync(path.join(control, "ready"), "1", { flag: "wx" });
+      const until = Date.now() + 600000;
+      while (!fs.existsSync(path.join(control, "resume"))) {
+        if (page.isClosed() || Date.now() >= until)
+          throw Error("Session closed");
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      handling = false;
+      if (
+        new URL(page.url()).origin !== target.origin ||
+        (await page.locator('input[type="password"]:visible').count())
+      )
+        throw Error("Finish login before resuming");
+    }
+    if (action === "follow") {
+      if (!selector || selector.includes(">>") || selector.length > 350)
+        throw Error("Invalid selector");
+      const link = page.locator("css=" + selector);
+      if ((await link.count()) !== 1) throw Error("Expected one link");
+      const href = await link.getAttribute("href");
+      if (!href) throw Error("Missing link");
+      const next = new URL(href, page.url());
+      if (
+        next.origin !== target.origin ||
+        next.username ||
+        next.password ||
+        next.protocol !== "https:"
+      )
+        throw Error("Blocked target");
+      await page.goto(next.href, {
+        waitUntil: "domcontentloaded",
+        timeout: 25000,
+      });
+    }
     if (action === "locate" || action === "download") {
       if (
         selector.includes(">>>") ||
@@ -241,12 +274,60 @@ async function run() {
         require("node:fs").writeFileSync(download, buf, { flag: "wx" });
       }
     }
-    await page.waitForTimeout(1000 * Math.max(2, Math.min(60, wait)));
+    if (action !== "takeover")
+      await page.waitForTimeout(1000 * Math.max(2, Math.min(60, wait)));
     if (new URL(page.url()).origin !== target.origin)
       throw Error("Origin changed");
-    await page.screenshot({ path: shot, timeout: 8000 });
+    if (await page.locator('input[type="password"]:visible').count())
+      throw Error("Sensitive page");
+    await page.screenshot({
+      path: shot,
+      timeout: 8000,
+      mask: [page.locator('input, textarea, [contenteditable="true"], iframe')],
+    });
+    if (action === "links") {
+      const links = await page
+        .locator("a[href]")
+        .evaluateAll((nodes) =>
+          nodes.slice(0, 100).map((a) => [a.innerText.slice(0, 100), a.href]),
+        );
+      const safe = links.flatMap(([text, url]) => {
+        try {
+          const u = new URL(url);
+          return u.protocol === "https:" &&
+            u.origin === target.origin &&
+            !u.username &&
+            !u.password
+            ? [[text, u.pathname]]
+            : [];
+        } catch {
+          return [];
+        }
+      });
+      console.log(JSON.stringify(safe).slice(0, 5000));
+      return;
+    }
     console.log((await page.title()).slice(0, 200));
-    console.log((await source.innerText({ timeout: 4000 })).slice(0, 5000));
+    const text = await source.evaluate(
+      (el) => {
+        const copy = el.cloneNode(true);
+        if (
+          copy.matches("input,textarea,script,style,iframe,[contenteditable]")
+        )
+          return "";
+        copy
+          .querySelectorAll(
+            "input,textarea,script,style,iframe,noscript,[contenteditable],[hidden],[aria-hidden=true]",
+          )
+          .forEach((n) => n.remove());
+        return (copy.textContent || "").replace(/\s+/g, " ").slice(0, 5000);
+      },
+      undefined,
+      { timeout: 4000 },
+    );
+    if (new URL(page.url()).origin !== target.origin)
+      throw Error("Origin changed");
+    console.log(text);
   } finally {
     await context.close();
   }

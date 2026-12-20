@@ -270,6 +270,16 @@ export const errorText = (e: string, n: number) => {
       "找不到檔案或所需元件",
       "File or required component missing",
     ],
+    browser: [
+      "浏览器已关闭、页面受限或定位失败，请核对网址与目标元素",
+      "瀏覽器已關閉、網頁受限或定位失敗，請核對網址與目標元素",
+      "Browser closed, site restricted or locator unavailable. Review the URL and selector.",
+    ],
+    paused: [
+      "请先核对并结束或继续上次中断的任务",
+      "請先核對並結束或繼續上次中斷的工作",
+      "Review and finish or resume the interrupted task first.",
+    ],
     office: [
       "Office 导出失败，请先关闭相应程序",
       "Office 匯出失敗，請先關閉對應程式",
