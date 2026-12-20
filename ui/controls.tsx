@@ -338,39 +338,162 @@ export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
   const tokens = (m: Message) =>
     Math.ceil(m.text.length / 2) +
     (m.image ? 1800 * (1 + (m.moreImages?.length || 0)) : 8);
-  const budget = Number(p?.extra?.context || 0);
-  let total = actual.reduce((s, m) => s + tokens(m), 0),
-    cut = 0,
-    outline = "";
-  if (budget > 0 && total > budget) {
-    while (total > budget * 0.83 && cut < actual.length - 3) {
-      const a = actual[cut],
-        b = actual[cut + 1];
+  const budget = Number(
+    p?.extra?.modelContext?.[c.model] ?? p?.extra?.context ?? 0,
+  );
+  const before = actual.reduce((sum, m) => sum + tokens(m), 0);
+  let remaining = before;
+  const omitted = new Set<number>();
+  const excerpts: string[] = [];
+  // Only remove complete pairs. A pin protects its pair, not all following turns.
+  if (budget > 0 && before > budget) {
+    for (let i = 0; i + 3 < actual.length && remaining > budget * 0.83; i++) {
+      const a = actual[i],
+        b = actual[i + 1];
       if (a.role !== "user" || b.role !== "assistant" || a.pinned || b.pinned)
-        break;
-      total -= tokens(a) + tokens(b);
-      outline +=
-        [a, b]
-          .map(
-            (m) =>
-              m.role + ": " + m.text.trim().replace(/\s+/g, " ").slice(0, 96),
-          )
-          .join("\n") + "\n";
-      cut += 2;
+        continue;
+      for (const n of [i, i + 1]) {
+        const m = actual[n];
+        remaining -= tokens(m);
+        omitted.add(n);
+        excerpts.push(
+          "#" +
+            (n + 1) +
+            " " +
+            m.role +
+            ": " +
+            m.text.trim().replace(/\s+/g, " ").slice(0, 96),
+        );
+      }
+      i++;
     }
   }
-  const kept = actual.slice(cut).map((m) => ({
-    role: m.role,
-    text: m.text,
-    image: m.image || "",
-    more_images: m.moreImages || [],
-  }));
-  if (cut && kept.length) {
-    outline = outline.slice(-Math.min(3500, Math.ceil(budget * 0.2)));
-    kept[0].text =
-      "[Earlier excerpts]\n" + outline + "\n[Current]\n" + kept[0].text;
+  const limit = Math.min(3500, Math.max(0, (budget - remaining - 20) * 2));
+  let outline = "";
+  for (const line of excerpts.reverse()) {
+    if (outline.length + line.length + 1 > limit) break;
+    outline = line + "\n" + outline;
   }
-  return { history: kept, cut, outline };
+  const kept = actual.filter((_, i) => !omitted.has(i));
+  function build(note: string) {
+    const history = kept.map((m) => ({
+      role: m.role,
+      text: m.text,
+      image: m.image || "",
+      more_images: m.moreImages || [],
+    }));
+    // Attach the excerpt to the latest question to preserve earlier pinned text.
+    let last = history.length - 1;
+    while (last >= 0 && history[last].role !== "user") last--;
+    if (last >= 0 && note.trim()) {
+      history[last].text =
+        "[Earlier excerpts]\n" +
+        note.trim() +
+        "\n[Current]\n" +
+        history[last].text;
+    }
+    return history;
+  }
+  return {
+    history: build(outline),
+    build,
+    cut: omitted.size,
+    outline,
+    before,
+    remaining,
+    budget,
+    removed: [...omitted].map((i) => ({ index: i + 1, message: actual[i] })),
+  };
+}
+export type Review = {
+  plan: ReturnType<typeof trimHistory>;
+  destination: string;
+  done: (note: string | null) => void;
+};
+export function HistoryReview({ review, t }: { review: Review; t: T }) {
+  const { plan, done, destination } = review;
+  const ref = React.useRef<HTMLDialogElement>(null);
+  const [note, edit] = useState(plan.outline);
+  const estimate =
+    plan.remaining + (note.trim() ? Math.ceil(note.length / 2) + 20 : 0);
+  useEffect(() => {
+    const el = ref.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      className="historyReview"
+      ref={ref}
+      aria-labelledby="reviewTitle"
+      onCancel={(e) => {
+        e.preventDefault();
+        done(null);
+      }}
+    >
+      <h3 id="reviewTitle">
+        {t("检查本轮上下文", "檢查本輪上下文", "Review this request")}
+      </h3>
+      <p>{destination}</p>
+      <p>
+        {t("历史估算", "歷史估計", "Estimated history")} {plan.before} →{" "}
+        {estimate} tokens · {t("预算", "預算", "Budget")} {plan.budget}
+      </p>
+      {plan.cut > 0 && (
+        <>
+          <details>
+            <summary>
+              {t(
+                "本轮省略的原文和图片",
+                "本輪省略的原文與圖片",
+                "Omitted messages and images",
+              )}{" "}
+              · {plan.cut}
+            </summary>
+            {plan.removed.map(({ index, message: m }) => (
+              <div key={index}>
+                <b>
+                  #{index} · {m.role} · {t("图片", "圖片", "Images")}{" "}
+                  {m.image ? 1 + (m.moreImages?.length || 0) : 0}
+                </b>
+                <pre>{m.text}</pre>
+              </div>
+            ))}
+          </details>
+          <label>
+            {t(
+              "本地摘录，可改写或清空。原文保留在本机。",
+              "本機摘錄，可改寫或清空。原文保留在本機。",
+              "Edit or clear local excerpts. Originals stay in history.",
+            )}
+            <textarea
+              rows={6}
+              maxLength={3500}
+              value={note}
+              onChange={(e) => edit(e.target.value)}
+            />
+          </label>
+        </>
+      )}
+      {estimate > plan.budget && (
+        <p role="alert">
+          {t(
+            "仍超出历史预算。固定消息和最近对话会保留。可取消并新建分支。",
+            "仍超出歷史預算。固定訊息與最近對話會保留。可取消並新增分支。",
+            "Still over budget. Pinned and recent turns are retained. Cancel to start a branch.",
+          )}
+        </p>
+      )}
+      <div className="row">
+        <button autoFocus onClick={() => done(null)}>
+          {t("取消", "取消", "Cancel")}
+        </button>
+        <button className="primary" onClick={() => done(note)}>
+          {t("确认发送", "確認傳送", "Send")}
+        </button>
+      </div>
+    </dialog>
+  );
 }
 export function Charges({ c, t }: { c: Thread; t: T }) {
   const list = c.messages.filter((m) => m.role === "assistant" && !m.error),

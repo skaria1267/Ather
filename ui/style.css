@@ -1199,3 +1199,42 @@ footer {
   background: var(--weak);
   color: var(--accent);
 }
+
+.historyReview {
+  width: min(560px, 94vw);
+  max-height: 88vh;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+.historyReview::backdrop {
+  background: #12172366;
+}
+.historyReview > * {
+  display: block;
+  margin: 0 0 12px;
+}
+.historyReview > .row {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0;
+}
+.historyReview details {
+  max-height: 26vh;
+  overflow: auto;
+}
+.historyReview pre {
+  white-space: pre-wrap;
+}
+.historyReview textarea {
+  display: block;
+  margin-top: 8px;
+  width: 100%;
+  resize: vertical;
+}
+.historyReview [role="alert"] {
+  color: var(--danger);
+}

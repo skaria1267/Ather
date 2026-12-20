@@ -266,7 +266,7 @@ export function Transfer({
 }) {
   const { provider: p, model, index } = target;
   const history = c.messages.slice(0, index ?? c.messages.length);
-  const plan = trimHistory(c, history, p);
+  const plan = trimHistory({ ...c, model }, history, p);
   const files = history.filter((m) => m.fileText).length,
     images = history.reduce(
       (sum, m) => sum + (m.image ? 1 + (m.moreImages?.length || 0) : 0),

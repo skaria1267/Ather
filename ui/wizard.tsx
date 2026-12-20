@@ -600,6 +600,29 @@ export default function Wizard({
                   "Override selected model capabilities",
                 )}
               </summary>
+              <label>
+                {t(
+                  "此模型的历史预算，留空沿用供应商，0 不限",
+                  "此模型的歷史預算，留空沿用供應商，0 不限",
+                  "History tokens for this model, blank to inherit, 0 for unlimited",
+                )}
+                <input
+                  type="number"
+                  min={0}
+                  placeholder={String(extra.context || 0)}
+                  value={extra.modelContext?.[selected] ?? ""}
+                  onChange={(e) => {
+                    const modelContext = { ...extra.modelContext };
+                    if (e.target.value === "") delete modelContext[selected];
+                    else
+                      modelContext[selected] = Math.max(
+                        0,
+                        Math.floor(Number(e.target.value)),
+                      );
+                    set({ ...p, extra: { ...extra, modelContext } });
+                  }}
+                />
+              </label>
               {Object.entries({
                 image: t("图片", "圖片", "Image"),
                 tools: t("工具", "工具", "Tools"),

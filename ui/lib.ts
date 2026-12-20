@@ -10,6 +10,7 @@ export type Provider = {
     timeout?: number;
     tags?: boolean;
     context?: number;
+    modelContext?: Record<string, number>;
     rates?: string;
     favorites?: string[];
     disabled?: string[];

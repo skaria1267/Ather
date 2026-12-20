@@ -1,4 +1,4 @@
-import { RateDelay } from "./controls";
+import { RateDelay, HistoryReview, type Review } from "./controls";
 import { LocalData } from "./data";
 import { CodeCopy, DirectorySummary } from "./preview";
 import {
@@ -86,6 +86,7 @@ type Layer =
   | "";
 type Run = { id: string; thread: string; msg: Message };
 function App() {
+  const [review, setReview] = useState<Review>();
   const [settingsTab, section] = useState("providers");
   const [d, set] = useState<Data>(initial),
     [ps, providers] = useState<Provider[]>([]),
@@ -215,7 +216,7 @@ function App() {
         !!(c.messages.length || c.folder || c.image || c.draftFile)) ||
       (caps?.image === "no" && c.messages.some((msg) => msg.image)) ||
       (caps?.tools === "no" && c.folder) ||
-      trimHistory(c, c.messages, a).cut
+      trimHistory({ ...c, model: m }, c.messages, a).cut
     ) {
       to(choice);
       show("transfer");
@@ -357,7 +358,7 @@ function App() {
   const lastEscape = useRef(0);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (review || e.isComposing) return;
       if (e.ctrlKey) {
         const f: Record<string, () => void> = {
           n: () => start(),
@@ -398,7 +399,7 @@ function App() {
     if (!(window as any).__TAURI_INTERNALS__?.metadata) return;
     let gone = false;
     const registration = getCurrentWebview().onDragDropEvent(async (e) => {
-      if (gone) return;
+      if (gone || document.querySelector("dialog.historyReview[open]")) return;
       drop(e.payload.type === "enter" || e.payload.type === "over");
       if (e.payload.type !== "drop") return;
       const folders: string[] = [];
@@ -634,19 +635,23 @@ function App() {
     )
       return;
     const plan = trimHistory(base, history, p);
-    if (
-      plan.cut &&
-      !confirm(
-        t(
-          "历史较长，将用本地摘录替换较早消息，原文保留。条数",
-          "歷史較長，將使用本機摘錄替代早期訊息，保留原文。筆數",
-          "Replace older messages with local excerpts for this request only? Count",
-        ) +
-          " " +
-          plan.cut,
-      )
-    )
-      return;
+    if (plan.budget > 0 && plan.before > plan.budget) {
+      sending.current = true;
+      const note = await new Promise<string | null>((resolve) => {
+        setReview({
+          plan,
+          destination: p.name + " · " + base.model + " · " + p.base,
+          done: (value) => {
+            setReview(undefined);
+            resolve(value);
+          },
+        });
+      });
+      sending.current = false;
+      if (note == null) return;
+      plan.outline = note;
+      plan.history = plan.build(note);
+    }
     const caps = p.extra?.caps?.[base.model];
     if (
       ((plan.history.some((m) => m.image) && caps?.image === "no") ||
@@ -1043,6 +1048,7 @@ function App() {
   const hasPanel = layer && layer !== "welcome";
   return (
     <>
+      {review && <HistoryReview review={review} t={t} />}
       {layer === "welcome" ? (
         <>
           <div className="langtop">{language}</div>
