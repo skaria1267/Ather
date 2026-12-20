@@ -4,6 +4,8 @@
 
 ### rc.4 浏览器诊断
 
+- 首次 Windows 回放发现点击回到底部后立即缩小窗口，延迟到达的滚动事件会关闭跟随。修正为区分实际向上移动和仍在原位置的事件，增加同帧尺寸变化回放。Anthropic 默认项改名「思考跟随接口」，「自适应摘要」仍需用户选择，新增会话重载检查。用户反馈自适应摘要可用。
+
 - 修改 scripts/reader.cjs、Rust host、agent、main、resume、web、UI 和测试，更新版本、使用说明与 Windows 发布流程。保留独立配置、用户审批及非公网地址限制。DNS 测试按按钮触发，只在本机经系统解析域名，浏览器组件仅回传固定错误码。
 - 云端用 198.18.0.9 模拟系统解析，旧组件在启动前报出统一错误。新版对 read 和 links 都返回 browser_virtual，混合公网和内网地址仍拒绝。npm test 与模拟 IPC 的 node tests/branches.mjs 通过。另用无头 Chromium 及离线页面验证读取与链接提取。需验证用户本机 DNS、代理设置和实际站点。
 - Windows 工作流新增解压后以随包 Node 运行 tests/reader.cjs，使用离线测试页验证 Edge、Chrome 的读取和链接操作。

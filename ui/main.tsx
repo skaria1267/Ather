@@ -126,6 +126,7 @@ function App() {
     timer = useRef<any>(0),
     undo = useRef<(() => void) | null>(null),
     follow = useRef(true),
+    pinnedTop = useRef(0),
     list = useRef<HTMLDivElement>(null),
     saveQueue = useRef(Promise.resolve()),
     sending = useRef(false);
@@ -383,7 +384,10 @@ function App() {
   function latestMessage() {
     follow.current = true;
     const el = list.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      pinnedTop.current = el.scrollTop;
+    }
     moreBelow(false);
   }
   function atEnd(el: HTMLDivElement) {
@@ -1450,8 +1454,20 @@ function App() {
                 aria-busy={currentRun}
                 onScroll={(e) => {
                   const el = e.currentTarget;
-                  follow.current = atEnd(el);
-                  moreBelow(!follow.current);
+                  // A jump can emit its scroll event after the viewport shrinks but
+                  // before ResizeObserver runs. The offset hasn't moved up in that case.
+                  const bottom = atEnd(el);
+                  if (
+                    !bottom &&
+                    follow.current &&
+                    el.scrollTop >= pinnedTop.current
+                  ) {
+                    latestMessage();
+                    return;
+                  }
+                  follow.current = bottom;
+                  if (bottom) pinnedTop.current = el.scrollTop;
+                  moreBelow(!bottom);
                 }}
               >
                 {!messages.length && (
@@ -1721,11 +1737,17 @@ function App() {
                               !m.hidden &&
                               !m.usage?.reasoning_tokens && (
                                 <p>
-                                  {t(
-                                    "这条回复没有收到可展示的思考内容。可检查输入区的思考设置和中转支持情况。",
-                                    "這則回覆沒有收到可顯示的思考內容。可檢查輸入區的思考設定與中轉支援情況。",
-                                    "No visible reasoning received. Check the reasoning setting and provider support.",
-                                  )}
+                                  {m.protocol === "claude"
+                                    ? t(
+                                        "未收到可读的思考内容。若模型支持，可在输入区选择自适应摘要后发送新消息。",
+                                        "未收到可讀的思考內容。若模型支援，可在輸入區選擇自適應摘要後傳送新訊息。",
+                                        "No readable reasoning. If supported, select Adaptive summary and send a new message.",
+                                      )
+                                    : t(
+                                        "这条回复没有收到可展示的思考内容。可检查输入区的思考设置和中转支持情况。",
+                                        "這則回覆沒有收到可顯示的思考內容。可檢查輸入區的思考設定與中轉支援情況。",
+                                        "No visible reasoning received. Check the reasoning setting and provider support.",
+                                      )}
                                 </p>
                               )}
                             <Export
@@ -1959,16 +1981,30 @@ function App() {
                       className="web-choice"
                       disabled={!!run}
                       value={c.effort || ""}
-                      title={t(
-                        "自动沿用供应商设置。手动开启可能增加费用，需模型支持。",
-                        "自動沿用供應商設定。手動開啟可能增加費用，需模型支援。",
-                        "Auto uses provider settings. Explicit reasoning needs model support and may cost more.",
-                      )}
+                      title={
+                        p.protocol === "claude"
+                          ? t(
+                              "跟随接口不会主动请求摘要。支持的模型可选自适应摘要，可能增加费用。",
+                              "跟隨介面不會主動要求摘要。支援的模型可選自適應摘要，可能增加費用。",
+                              "Provider default does not request a summary. Adaptive summary requires model support and may cost more.",
+                            )
+                          : t(
+                              "自动沿用供应商设置。手动开启可能增加费用，需模型支持。",
+                              "自動沿用供應商設定。手動開啟可能增加費用，需模型支援。",
+                              "Auto uses provider settings. Explicit reasoning needs model support and may cost more.",
+                            )
+                      }
                       aria-label={t("思考强度", "思考強度", "Reasoning effort")}
                       onChange={(e) => patch(c.id, { effort: e.target.value })}
                     >
                       <option value="">
-                        {t("思考自动", "思考自動", "Auto reasoning")}
+                        {p.protocol === "claude"
+                          ? t(
+                              "思考跟随接口",
+                              "思考跟隨介面",
+                              "Provider default",
+                            )
+                          : t("思考自动", "思考自動", "Auto reasoning")}
                       </option>
                       {p.protocol === "claude" && (
                         <option value="adaptive">

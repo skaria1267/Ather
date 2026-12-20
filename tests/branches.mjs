@@ -477,6 +477,14 @@ try {
   );
   await btn("Jump to latest").click();
   await atBottom();
+  // Simulate a delayed jump event on the same frame as a shrinking viewport.
+  await feed.evaluate((el) => {
+    el.style.bottom = "80px";
+    el.dispatchEvent(new Event("scroll"));
+  });
+  await atBottom();
+  await feed.evaluate((el) => el.style.removeProperty("bottom"));
+  await atBottom();
   await page.setViewportSize({ width: 980, height: 520 });
   await atBottom();
   page.once("dialog", (d) => d.accept());
@@ -548,6 +556,32 @@ try {
   await page.getByText(/Public IPv4 resolved/).waitFor();
   assert.equal(await page.evaluate(() => window.calls.length), 0);
   console.log("PASS: explicit DNS check, fake-IP help, no chat request");
+  await page.evaluate(() => {
+    const ps = JSON.parse(localStorage.ps);
+    const d = JSON.parse(localStorage.state);
+    const c = d.threads.find((x) => x.id === d.current);
+    ps.find((x) => x.id === c.provider).protocol = "claude";
+    c.effort = "";
+    c.search = "";
+    localStorage.ps = JSON.stringify(ps);
+    localStorage.state = JSON.stringify(d);
+  });
+  await page.reload();
+  const effort = page.getByLabel("Reasoning effort");
+  assert.equal(
+    await effort.locator("option:checked").textContent(),
+    "Provider default",
+  );
+  await effort.selectOption("adaptive");
+  await page.waitForFunction(() => {
+    const d = JSON.parse(localStorage.state);
+    return d.threads.find((x) => x.id === d.current).effort === "adaptive";
+  });
+  await page.reload();
+  assert.equal(await effort.inputValue(), "adaptive");
+  console.log(
+    "PASS: explicit Claude adaptive summary selection survives restart",
+  );
 } finally {
   await browser.close();
   server.close();
