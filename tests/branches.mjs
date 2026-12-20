@@ -233,19 +233,10 @@ try {
   await page.locator(".modal .primary").click();
   await btn("01.csv").waitFor();
   await btn("Settings").click();
-  await page.getByText("Prompt modules and preview", { exact: true }).click();
-  await page
-    .locator(".pref")
-    .first()
-    .locator("select")
-    .last()
-    .selectOption("custom");
-  await page
-    .locator(".pref")
-    .first()
-    .locator("textarea")
-    .last()
-    .fill("marker {{model}}");
+  await btn("Prompts").click();
+  await page.getByText("Prompt modules and preview", { exact: true }).waitFor();
+  await page.getByLabel("Workspace instructions").selectOption("custom");
+  await page.getByLabel("Custom workspace prompt").fill("marker {{model}}");
   await page.keyboard.press("Escape");
   await send("Sum");
   await btn("Deny").click();

@@ -1107,6 +1107,11 @@ export function Preferences({
         {x.workspace === "custom" && (
           <textarea
             rows={4}
+            aria-label={t(
+              "自定义工作区提示词",
+              "自訂工作區提示詞",
+              "Custom workspace prompt",
+            )}
             value={x.custom ?? ""}
             onChange={(e) => set({ custom: e.target.value })}
           />

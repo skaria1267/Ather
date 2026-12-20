@@ -32,6 +32,8 @@ pub struct Options {
     pub max_cost: f64,
     pub search_cost: f64,
     pub recovery: bool,
+    pub resume_files: bool,
+    pub previous_run: String,
 }
 impl Options {
     pub fn active(&self) -> bool {
@@ -283,7 +285,7 @@ impl Run<'_> {
                 .map_err(|_| "format".to_string())
         };
         let dir = self.dir.clone();
-        let write = self.o.mode == "auto" && !self.o.recovery;
+        let write = self.o.mode == "auto" && (!self.o.recovery || self.o.resume_files);
         self.check_path(path)?;
         if write && matches!(name, "summarize_csv" | "write_file" | "edit_file") {
             self.check_path("outputs")?;
@@ -799,7 +801,12 @@ pub async fn execute(
 ) -> Result<Value> {
     let mut o = o;
     if o.recovery {
-        o.mode = "read".into();
+        if !o.resume_files {
+            o.mode = "read".into();
+        }
+        o.browser.clear();
+        o.forms = false;
+        prompt.push_str("\nThis is a user-initiated recovery. Do not repeat completed actions. Report any uncertain steps. A reused artifact is an earlier result, not a new calculation.");
         o.search.clear();
         o.shell = false;
         o.office = false;
@@ -966,7 +973,25 @@ pub async fn execute(
                 run.event(
                     json!({"kind":"intent","op":count,"call":call,"name":name,"path":args["path"]}),
                 )?;
-                let result = run.tool(&name, &args).await;
+                let op = super::resume::fingerprint(&name, &args);
+                let result:Result<Value>=async {
+                    if run.o.recovery {
+                        if let Some(key)=&op {
+                            let old={let db=run.store.db()?;super::resume::reuse(&db,&run.o,key)?};
+                            if let Some(file)=old{
+                                run.event(json!({"kind":"artifact","file":file,"folder":run.o.folder,"reused":true}))?;
+                                return Ok(file);
+                            }
+                            run.ask("resume_write",json!({"tool":name,"target":key.1,"folder":run.o.folder})).await?;
+                        }
+                    }
+                    let file=run.tool(&name,&args).await?;
+                    if let Some(key)=&op {
+                        let db=run.store.db()?;
+                        super::resume::remember(&db,&run.o,key,&file)?;
+                    }
+                    Ok(file)
+                }.await;
                 run.event(json!({"kind":"result","op":count,"call":call,"name":name,"path":args["path"],"ms":started.elapsed().as_millis(),"error":result.as_ref().err()}))?;
                 if let Err(e) = &result {
                     if matches!(

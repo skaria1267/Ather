@@ -8,6 +8,7 @@ mod files;
 mod host;
 mod network;
 mod preview;
+mod resume;
 mod secret;
 mod storage;
 mod web;
@@ -59,6 +60,7 @@ fn init(db: &Connection) -> Result<()> {
  CREATE INDEX IF NOT EXISTS thread_index ON audit(thread);
  ").map_err(|_|"storage".to_string())?;
     changes::migrate(db)?;
+    resume::migrate(db)?;
     storage::init(db)
 }
 impl Store {
@@ -250,7 +252,7 @@ async fn chat(
     }
     let k = store.key(&p, String::new())?;
     let mut p = p;
-    let o = options.unwrap_or_default();
+    let mut o = options.unwrap_or_default();
     config::effort(&mut p, &model, &o.effort)?;
     if store
         .db()?
@@ -263,6 +265,12 @@ async fn chat(
     {
         return Err("uncertain".into());
     }
+    {
+        let mut db = store.db()?;
+        resume::begin(&mut db, &mut o, &id, &p, &model)?;
+    }
+    let checkpoint = o.previous_run.clone();
+    let recovering = o.recovery;
     let (tx, rx) = oneshot::channel();
     store
         .runs
@@ -272,15 +280,6 @@ async fn chat(
 
     let thread = o.thread.clone();
     let active = o.active();
-    if active {
-        store
-            .db()?
-            .execute(
-                "INSERT OR REPLACE INTO paused(thread,run,provider,model,folder) VALUES(?,?,?,?,?)",
-                params![thread, id, provider, model, o.folder],
-            )
-            .map_err(|_| "storage")?;
-    }
     if plain {
         p.stream = false;
     }
@@ -311,25 +310,47 @@ async fn chat(
             )
             .map_err(|_| "storage")?;
     }
-    if active
-        && !store
-            .db()?
+    if active {
+        let mut db = store.db()?;
+        let tx = db.transaction().map_err(|_| "storage")?;
+        let uncertain = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM submissions WHERE run=?)",
-                [&id],
+                "SELECT EXISTS(SELECT 1 FROM submissions WHERE thread=?)",
+                [&thread],
                 |r| r.get::<_, bool>(0),
             )
-            .map_err(|_| "storage")?
-        && (result.is_ok()
-            || matches!(
-                result.as_ref().err().map(|v| v.as_str()),
-                Some("denied" | "stopped" | "blocked")
-            ))
-    {
-        store
-            .db()?
-            .execute("DELETE FROM paused WHERE run=?", [&id])
             .map_err(|_| "storage")?;
+        let safe_exit = !recovering
+            && matches!(
+                result.as_ref().err().map(String::as_str),
+                Some("denied" | "stopped" | "blocked")
+            )
+            && resume::pending(&tx, &thread, &checkpoint)?.is_empty()
+            && !tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM changes WHERE run=?)",
+                    [&id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|_| "storage")?;
+        if !uncertain && (result.is_ok() || safe_exit) {
+            tx.execute(
+                "DELETE FROM paused WHERE thread=? AND run=?",
+                params![thread, checkpoint],
+            )
+            .map_err(|_| "storage")?;
+            tx.execute(
+                "DELETE FROM receipts WHERE thread=? AND root=?",
+                params![thread, checkpoint],
+            )
+            .map_err(|_| "storage")?;
+            tx.execute(
+                "DELETE FROM attempts WHERE thread=? AND root=?",
+                params![thread, checkpoint],
+            )
+            .map_err(|_| "storage")?;
+        }
+        tx.commit().map_err(|_| "storage")?;
     }
     store.runs.lock().map_err(|_| "storage")?.remove(&id);
     result

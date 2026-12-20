@@ -113,6 +113,10 @@ pub fn persist(db: &mut Connection, mut data: Value) -> Result<()> {
                 [id],
             )
             .map_err(|_| "storage")?;
+            for table in ["attempts", "receipts", "submissions"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE thread=?"), [id])
+                    .map_err(|_| "storage")?;
+            }
             tx.execute("DELETE FROM audit WHERE thread=?", [id])
                 .map_err(|_| "storage")?;
             tx.execute("DELETE FROM paused WHERE thread=?", [id])

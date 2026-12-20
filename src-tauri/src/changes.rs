@@ -209,10 +209,16 @@ fn undo_redo_conflict() {
 pub fn recover(store: tauri::State<Store>, thread: String, dismiss: bool) -> Result<Value> {
     let db = store.db()?;
     if dismiss {
-        db.execute("DELETE FROM submissions WHERE thread=?", [&thread])
+        let tx = db.unchecked_transaction().map_err(|_| "storage")?;
+        tx.execute("DELETE FROM receipts WHERE thread=?", [&thread])
             .map_err(|_| "storage")?;
-        db.execute("DELETE FROM paused WHERE thread=?", [thread])
+        tx.execute("DELETE FROM attempts WHERE thread=?", [&thread])
             .map_err(|_| "storage")?;
+        tx.execute("DELETE FROM submissions WHERE thread=?", [&thread])
+            .map_err(|_| "storage")?;
+        tx.execute("DELETE FROM paused WHERE thread=?", [thread])
+            .map_err(|_| "storage")?;
+        tx.commit().map_err(|_| "storage")?;
         return Ok(Value::Null);
     }
     use rusqlite::OptionalExtension;
@@ -235,7 +241,7 @@ pub fn recover(store: tauri::State<Store>, thread: String, dismiss: bool) -> Res
         return Ok(Value::Null);
     };
     let mut stmt = db
-        .prepare("SELECT path,digest FROM changes WHERE thread=? AND run=?")
+        .prepare("SELECT path,digest FROM changes WHERE thread=?1 AND (run=?2 OR run IN (SELECT run FROM attempts WHERE thread=?1 AND root=?2))")
         .map_err(|_| "storage")?;
     let rows = stmt
         .query_map(params![thread, run], |r| {
@@ -250,6 +256,14 @@ pub fn recover(store: tauri::State<Store>, thread: String, dismiss: bool) -> Res
             .is_ok_and(|bytes| files::hash(&bytes) == digest);
         found.push(json!({"path":path,"matches":ok}));
     }
+    let pending = super::resume::pending(&db, &thread, &run)?;
+    let known: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE run=?)",
+            [&run],
+            |r| r.get(0),
+        )
+        .map_err(|_| "storage")?;
     let uncertain: Option<String> = db
         .query_row(
             "SELECT origin FROM submissions WHERE thread=?",
@@ -259,7 +273,7 @@ pub fn recover(store: tauri::State<Store>, thread: String, dismiss: bool) -> Res
         .optional()
         .map_err(|_| "storage")?;
     Ok(
-        json!({"uncertain":uncertain,"files":found,"provider":provider,"model":model,"folder":folder,"run":run}),
+        json!({"pending":pending,"known":known,"uncertain":uncertain,"files":found,"provider":provider,"model":model,"folder":folder,"run":run}),
     )
 }
 #[tauri::command]

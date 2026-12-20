@@ -186,10 +186,13 @@ export function Recovery({
   t: T;
   busy: boolean;
   fail: Err;
-  resume: (s: string) => void;
+  resume: (s: string, run: string, files: boolean) => void;
 }) {
   const [r, set] = useState<{
     uncertain?: string;
+    pending?: string[];
+    known?: boolean;
+    run: string;
     model: string;
     provider: string;
     folder: string;
@@ -209,6 +212,18 @@ export function Recovery({
     };
   }, [c.id, c.folder, busy]);
   if (!r || busy) return null;
+  const mismatch =
+    !!r.uncertain ||
+    r.provider !== c.provider ||
+    r.model !== c.model ||
+    (c.folder || "") !== r.folder;
+  const canWrite =
+    !mismatch &&
+    !!r.known &&
+    !!r.folder &&
+    !r.pending?.length &&
+    r.files.every((f) => f.matches) &&
+    (c.mode || "auto") === "auto";
   const next =
     t(
       "仅核对上次中断的任务和下列输出，说明已完成和剩余步骤。不要重复写入。",
@@ -237,6 +252,19 @@ export function Recovery({
             {r.uncertain}
           </p>
         )}
+        <small>
+          {r.model} · {r.run.slice(0, 8)} · {r.folder}
+        </small>
+        {!!r.pending?.length && (
+          <p className="danger">
+            {t(
+              "以下操作的结果需要你核实，禁止自动重放",
+              "下列操作的結果需要你核實，禁止自動重複",
+              "Verify these operations manually. Replay blocked",
+            )}{" "}
+            · {r.pending.join(", ")}
+          </p>
+        )}
         {r.files.map((f) => (
           <small key={f.path}>
             {f.path} ·{" "}
@@ -246,19 +274,45 @@ export function Recovery({
           </small>
         ))}
       </div>
-      <button
-        disabled={
-          !!r.uncertain ||
-          r.provider !== c.provider ||
-          r.model !== c.model ||
-          c.folder !== r.folder
-        }
-        onClick={() => resume(next)}
-      >
+      {canWrite && (
+        <button
+          className="primary"
+          onClick={() => {
+            const instruction = t(
+              "继续未完成的文件任务。已核对的输出不要重建。仅为尚未完成的步骤申请新建文件。",
+              "繼續未完成的檔案工作。不要重建已核對的輸出。僅為剩餘步驟申請新增檔案。",
+              "Continue unfinished file steps. Reuse verified outputs, request new files only for missing steps.",
+            );
+            if (
+              confirm(
+                t(
+                  "继续时会发送原会话历史和下列文件名。每次新建都需审批，命令、应用和联网保持关闭。",
+                  "繼續時會傳送原對話記錄和下列檔名。每次新增均須確認，命令、應用與連網保持關閉。",
+                  "Send existing conversation and output names. Every new file requires approval. Commands, apps and network tools remain off.",
+                ) +
+                  "\n" +
+                  r.files.map((f) => f.path).join("\n"),
+              )
+            )
+              resume(instruction + "\n" + JSON.stringify(r.files), r.run, true);
+          }}
+        >
+          {t("继续文件任务", "繼續檔案工作", "Resume file steps")}
+        </button>
+      )}
+      <button disabled={mismatch} onClick={() => resume(next, r.run, false)}>
         {t("只读继续，不重放写入", "唯讀繼續，不重複寫入", "Resume read-only")}
       </button>
       <button
         onClick={() =>
+          ((!r.uncertain && !r.pending?.length) ||
+            confirm(
+              t(
+                "已人工核实未确认操作，结束该任务？",
+                "已人工核實未確認操作，結束該工作？",
+                "Have you verified uncertain operations and want to end this task?",
+              ),
+            )) &&
           invoke("recover", { thread: c.id, dismiss: true })
             .then(() => set(null))
             .catch(fail)

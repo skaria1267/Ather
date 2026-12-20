@@ -571,7 +571,7 @@ function App() {
     plain = false,
     asBranch = false,
     keepDraft = false,
-    recovery = false,
+    recovery: false | { run: string; files: boolean } = false,
     p: Provider | undefined = ps.find(
       (a) =>
         a.id === base.provider &&
@@ -580,7 +580,22 @@ function App() {
     ),
   ) {
     if (sending.current || !p) return;
-    if (base.rules && base.folder) {
+    if (!asBranch && !recovery && (base.folder || base.search)) {
+      try {
+        if (await invoke("recover", { thread: base.id, dismiss: false })) {
+          list.current
+            ?.querySelector(".approve")
+            ?.scrollIntoView({ block: "center" });
+          fail("paused");
+          return;
+        }
+      } catch (e) {
+        fail(e);
+        return;
+      }
+      if (sending.current) return;
+    }
+    if (!recovery && base.rules && base.folder) {
       try {
         const rules = await invoke<{ hash: string }>("inspect", {
           folder: base.folder,
@@ -605,7 +620,7 @@ function App() {
       }
       if (sending.current) return;
     }
-    if (base.search === "native" && p.protocol === "chat") {
+    if (!recovery && base.search === "native" && p.protocol === "chat") {
       toast(
         t(
           "此协议请选择 SearXNG",
@@ -615,7 +630,7 @@ function App() {
       );
       return;
     }
-    if (base.search === "searx" && !d.prefs?.endpoint) {
+    if (!recovery && base.search === "searx" && !d.prefs?.endpoint) {
       settingsPage();
       return;
     }
@@ -747,7 +762,12 @@ function App() {
         provider: p.id,
         model: x.model,
         history: plan.history,
-        options: { ...taskOptions(d, x), recovery },
+        options: {
+          ...taskOptions(d, x),
+          recovery: !!recovery,
+          previous_run: recovery ? recovery.run : "",
+          resume_files: !!recovery && recovery.files,
+        },
         prompt: assemble(d, x),
         plain,
         channel,
@@ -1267,14 +1287,14 @@ function App() {
                   busy={!!run}
                   fail={fail}
                   t={t}
-                  resume={(text) =>
+                  resume={(text, run, files) =>
                     send(
                       c,
                       [...c.messages, { role: "user", text }],
                       false,
                       false,
                       true,
-                      true,
+                      { run, files },
                     )
                   }
                 />
