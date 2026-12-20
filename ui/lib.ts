@@ -65,7 +65,14 @@ export type Message = {
   error?: string;
   ms?: number;
 };
+export type Compression = {
+  // Indices in the immutable message prefix, including failures in the numbering.
+  indices: number[];
+  note: string;
+  usage?: Record<string, number>;
+};
 export type Thread = {
+  compression?: Compression;
   partial?: Message;
   effort?: string;
   owned?: boolean;
@@ -313,6 +320,9 @@ export function branch(c: Thread, count: number): Thread {
     ...c,
     id: uuid(),
     partial: undefined,
+    compression: c.compression?.indices.every((i) => i < count)
+      ? c.compression
+      : undefined,
     pin: false,
     draftFile: false,
     archive: false,

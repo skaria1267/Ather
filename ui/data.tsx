@@ -236,6 +236,7 @@ export function LocalData({
                 x.id === c.id
                   ? {
                       ...x,
+                      compression: undefined,
                       messages: x.messages.map((m) => ({
                         ...m,
                         image: "",

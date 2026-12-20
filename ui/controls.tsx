@@ -387,68 +387,106 @@ export function diagnostics(m: Message) {
     ),
   };
 }
-export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
-  const actual = messages.filter((m) => !m.error && (m.text || m.image));
+export function trimHistory(
+  c: Thread,
+  messages: Message[],
+  p?: Provider,
+  manualPairs?: number,
+) {
+  const positions: number[] = [];
+  const actual = messages.filter((m, i) => {
+    if (m.error || (!m.text && !m.image)) return false;
+    positions.push(i);
+    return true;
+  });
   const tokens = (m: Message) =>
     Math.ceil(m.text.length / 2) +
     (m.image ? 1800 * (1 + (m.moreImages?.length || 0)) : 8);
   const budget = Number(
     p?.extra?.modelContext?.[c.model] ?? p?.extra?.context ?? 0,
   );
-  const before = actual.reduce((sum, m) => sum + tokens(m), 0);
-  let remaining = before;
+  const before = actual.reduce((n, m) => n + tokens(m), 0);
+  const pairs: number[] = [];
+  for (let i = 0; i + 1 < actual.length; i++) {
+    const a = actual[i],
+      b = actual[i + 1];
+    if (a.role === "user" && b.role === "assistant" && !a.pinned && !b.pinned)
+      pairs.push(i);
+  }
+  // A branch ending inside the saved prefix must never receive a later answer.
+  const saved = c.compression?.indices.every((n) => n < messages.length)
+    ? c.compression
+    : undefined;
+  const old = new Set(saved?.indices);
   const omitted = new Set<number>();
-  const excerpts: string[] = [];
-  // Only remove complete pairs. A pin protects its pair, not all following turns.
-  if (budget > 0 && before > budget) {
-    for (let i = 0; i + 3 < actual.length && remaining > budget * 0.83; i++) {
-      const a = actual[i],
-        b = actual[i + 1];
-      if (a.role !== "user" || b.role !== "assistant" || a.pinned || b.pinned)
-        continue;
-      for (const n of [i, i + 1]) {
-        const m = actual[n];
-        remaining -= tokens(m);
-        omitted.add(n);
-        excerpts.push(
-          "#" +
-            (n + 1) +
-            " " +
-            m.role +
-            ": " +
-            m.text.trim().replace(/\s+/g, " ").slice(0, 96),
-        );
-      }
-      i++;
+  let remaining = before;
+  const omit = (i: number) => {
+    if (omitted.has(i)) return;
+    omitted.add(i);
+    omitted.add(i + 1);
+    remaining -= tokens(actual[i]) + tokens(actual[i + 1]);
+  };
+  for (const i of pairs)
+    if (old.has(positions[i]) && old.has(positions[i + 1])) omit(i);
+  const savedCount = omitted.size;
+  const effective =
+    remaining +
+    (savedCount && saved?.note.trim()
+      ? Math.ceil(saved.note.length / 2) + 20
+      : 0);
+  const over = budget > 0 && effective > budget;
+  if (manualPairs != null) {
+    omitted.clear();
+    remaining = before;
+    for (const i of pairs.slice(0, manualPairs)) omit(i);
+  } else if (over) {
+    for (const i of pairs) {
+      if (remaining <= budget * 0.83) break;
+      if (i + 3 < actual.length) omit(i);
     }
   }
-  const limit = Math.min(3500, Math.max(0, (budget - remaining - 20) * 2));
-  let outline = "";
-  for (const line of excerpts.reverse()) {
-    if (outline.length + line.length + 1 > limit) break;
-    outline = line + "\n" + outline;
+  const covered = [...omitted].sort((a, b) => a - b);
+  const indices = covered.map((i) => positions[i]);
+  const limit =
+    manualPairs != null
+      ? 3500
+      : Math.min(3500, Math.max(0, (budget - remaining - 20) * 2));
+  const excerpt = (n: number) =>
+    "#" +
+    (positions[n] + 1) +
+    " " +
+    actual[n].role +
+    ": " +
+    actual[n].text.trim().replace(/\s+/g, " ").slice(0, 96);
+  // Carry a user-approved summary forward only when no covered pair was removed.
+  const useSaved =
+    !!saved &&
+    !!savedCount &&
+    pairs.every((i) => !old.has(positions[i]) || omitted.has(i));
+  let outline = useSaved ? saved.note : "";
+  let extra = "";
+  for (const n of covered.slice().reverse()) {
+    if (useSaved && old.has(positions[n])) continue;
+    const line = excerpt(n);
+    if (outline.length + extra.length + line.length + 1 > limit) break;
+    extra = line + "\n" + extra;
   }
-  const covered = [...omitted];
-  const previous = actual
-    .slice()
-    .reverse()
-    .find(
-      (m) =>
-        m.role === "assistant" &&
-        m.provider === p?.id &&
-        m.covered?.length &&
-        m.covered.every((n, i) => covered[i] === n),
-    );
-  if (previous?.covered?.length) {
-    const delta = covered
-      .slice(previous.covered.length)
-      .map(
-        (n) =>
-          actual[n].role +
-          ": " +
-          actual[n].text.trim().replace(/\s+/g, " ").slice(0, 96),
+  outline = [outline, extra.trimEnd()].filter(Boolean).join("\n");
+  if (!saved && manualPairs == null && over) {
+    const previous = actual
+      .slice()
+      .reverse()
+      .find(
+        (m) =>
+          m.role === "assistant" &&
+          m.provider === p?.id &&
+          m.covered?.length &&
+          m.covered.every((n, i) => covered[i] === n),
       );
-    outline = [previous.outline || "", ...delta].join("\n").slice(0, 3500);
+    if (previous?.covered?.length) {
+      const delta = covered.slice(previous.covered.length).map(excerpt);
+      outline = [previous.outline || "", ...delta].join("\n").slice(0, 3500);
+    }
   }
   const kept = actual.filter((_, i) => !omitted.has(i));
   function build(note: string) {
@@ -471,6 +509,11 @@ export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
     return history;
   }
   return {
+    indices,
+    over,
+    pairCount: pairs.length,
+    savedCount,
+    effective,
     covered,
     history: build(outline),
     build,
@@ -479,18 +522,34 @@ export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
     before,
     remaining,
     budget,
-    removed: [...omitted].map((i) => ({ index: i + 1, message: actual[i] })),
+    removed: covered.map((i) => ({
+      index: positions[i] + 1,
+      message: actual[i],
+    })),
   };
 }
 export type Review = {
+  manual?: {
+    count: number;
+    setCount: (n: number) => void;
+    reset?: () => void;
+  };
   plan: ReturnType<typeof trimHistory>;
   destination: string;
   provider: string;
   model: string;
   done: (note: string | null, usage?: Record<string, number>) => void;
 };
-export function HistoryReview({ review, t }: { review: Review; t: T }) {
-  const { plan, done, destination } = review;
+export function HistoryReview({
+  review,
+  t,
+  stop,
+}: {
+  review: Review;
+  t: T;
+  stop?: () => void;
+}) {
+  const { plan, done, destination, manual } = review;
   const ref = React.useRef<HTMLDialogElement>(null);
   const [note, edit] = useState(plan.outline);
   const [source, changeSource] = useState(() =>
@@ -562,12 +621,89 @@ export function HistoryReview({ review, t }: { review: Review; t: T }) {
       }}
     >
       <h3 id="reviewTitle">
-        {t("检查本轮上下文", "檢查本輪上下文", "Review this request")}
+        {manual
+          ? t("压缩上下文", "壓縮上下文", "Compress context")
+          : t("检查本轮上下文", "檢查本輪上下文", "Review this request")}
       </h3>
+      {manual && (
+        <>
+          <p>
+            {t(
+              "仅影响本分支后续请求，原消息和草稿保留。固定的问答不参与压缩。",
+              "僅影響本分支後續請求，原訊息與草稿保留。固定的問答不參與壓縮。",
+              "Applies to future requests in this branch. Original messages, drafts and pinned pairs are kept.",
+            )}
+          </p>
+          <label className="compactRange">
+            {t(
+              "压缩最早的问答轮数",
+              "壓縮最早的問答回合數",
+              "Oldest pairs to compress",
+            )}
+            <input
+              type="number"
+              min={1}
+              max={plan.pairCount}
+              value={manual.count}
+              disabled={!!job || plan.pairCount < 2}
+              onChange={(e) => {
+                const n = Math.max(
+                  1,
+                  Math.min(
+                    plan.pairCount,
+                    Math.floor(Number(e.currentTarget.value)),
+                  ),
+                );
+                if (
+                  n !== manual.count &&
+                  (note === plan.outline ||
+                    confirm(
+                      t(
+                        "调整范围将重建摘录，继续？",
+                        "調整範圍會重建摘錄，繼續？",
+                        "Changing the range resets your edits. Continue?",
+                      ),
+                    ))
+                )
+                  manual.setCount(n);
+              }}
+            />{" "}
+            / {plan.pairCount}
+          </label>
+        </>
+      )}
       <p>{destination}</p>
+      {manual && (
+        <small>
+          {t(
+            "默认生成本地摘录。选择模型摘要才会发起额外请求。",
+            "預設產生本機摘錄。選擇模型摘要才會發出額外請求。",
+            "Local excerpts by default. Model summaries require a separate request.",
+          )}
+        </small>
+      )}
       <p>
         {t("历史估算", "歷史估計", "Estimated history")} {plan.before} →{" "}
-        {estimate} tokens · {t("预算", "預算", "Budget")} {plan.budget}
+        {estimate} tokens{" "}
+        {plan.budget > 0 && (
+          <>
+            · {t("预算", "預算", "Budget")} {plan.budget}
+          </>
+        )}
+        {manual && (
+          <small>
+            {estimate < plan.before
+              ? t("预计减少", "預計減少", "Estimated reduction") +
+                " " +
+                (plan.before - estimate) +
+                " tokens"
+              : t(
+                  "当前摘要未节省用量，可继续精简。",
+                  "目前摘要未減少用量，可繼續精簡。",
+                  "This summary is not shorter yet. Edit to reduce tokens.",
+                )}
+          </small>
+        )}
       </p>
       {plan.cut > 0 && (
         <>
@@ -590,7 +726,7 @@ export function HistoryReview({ review, t }: { review: Review; t: T }) {
               </div>
             ))}
           </details>
-          <details>
+          <details hidden={!review.provider}>
             <summary>
               {t(
                 "用当前模型生成摘要，可选",
@@ -650,7 +786,7 @@ export function HistoryReview({ review, t }: { review: Review; t: T }) {
           </label>
         </>
       )}
-      {estimate > plan.budget && (
+      {plan.budget > 0 && estimate > plan.budget && (
         <p role="alert">
           {t(
             "仍超出历史预算。固定消息和最近对话会保留。可取消并新建分支。",
@@ -660,6 +796,23 @@ export function HistoryReview({ review, t }: { review: Review; t: T }) {
         </p>
       )}
       <div className="row">
+        {stop && (
+          <button
+            className="red"
+            onClick={() => {
+              cancel();
+              stop();
+            }}
+          >
+            <Icon name="Square" />
+            {t("停止当前任务", "停止目前工作", "Stop current task")}
+          </button>
+        )}
+        {manual?.reset && (
+          <button disabled={!!job} onClick={manual.reset}>
+            {t("恢复原上下文", "恢復原上下文", "Restore context")}
+          </button>
+        )}
         <button autoFocus onClick={cancel}>
           {t("取消", "取消", "Cancel")}
         </button>
@@ -668,7 +821,9 @@ export function HistoryReview({ review, t }: { review: Review; t: T }) {
           disabled={!!job}
           onClick={() => done(note, usage)}
         >
-          {t("确认发送", "確認傳送", "Send")}
+          {manual
+            ? t("保存压缩", "儲存壓縮", "Save compression")
+            : t("确认发送", "確認傳送", "Send")}
         </button>
       </div>
     </dialog>

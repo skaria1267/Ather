@@ -351,6 +351,45 @@ try {
   ]);
   assert.ok(submitted.at(-1).includes("Historical facts"));
   assert.ok(!JSON.stringify(submitted).includes("attached"));
+  await page.waitForTimeout(200);
+  await page.evaluate(() => {
+    const ps = JSON.parse(localStorage.ps);
+    ps[0].extra.modelContext.a = 0;
+    localStorage.ps = JSON.stringify(ps);
+  });
+  await page.reload();
+  await page.locator(".entry textarea").fill("draft preserved");
+  await btn("Compress context").click();
+  await page.locator(".compactRange input").fill("1");
+  await page.locator(".historyReview textarea").last().fill("Local notes only");
+  await btn("Save compression").click();
+  assert.equal(await page.evaluate(() => window.calls.length), 0);
+  assert.equal(
+    await page.locator(".entry textarea").inputValue(),
+    "draft preserved",
+  );
+  await page.waitForTimeout(250);
+  await page.reload();
+  await btn("Send").click();
+  await page.waitForFunction(() => window.calls.length === 1);
+  const compacted = await page.evaluate(() =>
+    window.calls[0].map((m) => m.text),
+  );
+  assert.ok(compacted.at(-1).includes("Local notes only"));
+  assert.ok(!compacted.join("").includes("attached"));
+  assert.ok(compacted.includes("protected"));
+  await btn("Compress context").click();
+  await btn("Restore context").click();
+  await send("after restoring");
+  await page.waitForFunction(() => window.calls.length === 2);
+  assert.ok(
+    await page.evaluate(() =>
+      window.calls.at(-1).some((m) => m.text.includes("attached")),
+    ),
+  );
+  console.log(
+    "PASS: manual compression without budget, no automatic request, draft, restart, pinned turns and undo",
+  );
   console.log(
     "PASS: interrupted turn, file resume, pinned pairs, summary consent and attachment exclusion (mock IPC)",
   );

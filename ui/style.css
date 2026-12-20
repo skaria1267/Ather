@@ -1238,3 +1238,38 @@ footer {
 .historyReview [role="alert"] {
   color: var(--danger);
 }
+
+.entry .compactButton[data-active="true"] {
+  color: var(--accent);
+  background: var(--weak);
+}
+.compactButton span {
+  font-size: 12px;
+}
+.historyReview .compactRange {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.compactRange input {
+  width: 86px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.historyReview small {
+  display: block;
+  margin-top: 4px;
+}
+.historyReview .row {
+  flex-wrap: wrap;
+}
+.historyReview .row button:first-child:nth-last-child(3) {
+  margin-right: auto;
+}
+.historyReview textarea {
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--sub);
+}

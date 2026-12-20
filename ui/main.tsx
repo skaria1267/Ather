@@ -137,6 +137,9 @@ function App() {
     connect = t("配置模型", "設定模型", "Connect a model"),
     cancel = t("取消", "取消", "Cancel"),
     stopLabel = t("停止", "停止", "Stop");
+  useEffect(() => {
+    if (run?.msg.ask && review?.manual) setReview(undefined);
+  }, [run?.msg.ask, review]);
   function toast(s: string, revert?: () => void) {
     clearTimeout(timer.current);
     undo.current = revert || null;
@@ -574,6 +577,70 @@ function App() {
       />
     );
   }
+  function compress(count?: number) {
+    if (!c || review || (sending.current && !run) || run?.msg.ask) return;
+    const thread = c;
+    const last = thread.compression;
+    const full = trimHistory(
+      thread,
+      thread.messages,
+      p,
+      Number.MAX_SAFE_INTEGER,
+    );
+    const reset = () => {
+      setReview(undefined);
+      patch(thread.id, { compression: undefined });
+      toast(
+        t("已恢复原上下文", "已恢復原上下文", "Original context restored"),
+        () => patch(thread.id, { compression: last }),
+      );
+    };
+    if (!full.pairCount) {
+      if (last) reset();
+      else
+        toast(
+          t(
+            "需要至少一轮未固定的完整问答",
+            "需要至少一輪未固定的完整問答",
+            "At least one complete unpinned pair is required",
+          ),
+        );
+      return;
+    }
+    const n = count ?? Math.max(1, full.pairCount - 1, full.savedCount / 2);
+    const plan = trimHistory(thread, thread.messages, p, n);
+    setReview({
+      plan,
+      manual: { count: n, setCount: compress, reset: last ? reset : undefined },
+      provider: !run && p ? p.id : "",
+      model: thread.model,
+      destination:
+        t(
+          "本地保存，不发送消息",
+          "本機儲存，不傳送訊息",
+          "Save locally without sending a chat message",
+        ) + (p ? " · " + p.name + " / " + thread.model + " · " + p.base : ""),
+      done: (note, usage) => {
+        setReview(undefined);
+        if (note === null) return;
+        patch(thread.id, {
+          compression: {
+            note: note.trim(),
+            indices: plan.indices,
+            usage: usage ?? (note === last?.note ? last?.usage : undefined),
+          },
+        });
+        toast(
+          t(
+            "已压缩，下一条消息生效",
+            "已壓縮，下一則訊息生效",
+            "Compressed for the next request",
+          ),
+          () => patch(thread.id, { compression: last }),
+        );
+      },
+    });
+  }
   async function send(
     base: Thread,
     history: Message[],
@@ -660,7 +727,7 @@ function App() {
       return;
     const plan = trimHistory(base, history, p);
     let summaryUsage: Record<string, number> | undefined;
-    if (plan.budget > 0 && plan.before > plan.budget) {
+    if (plan.over) {
       sending.current = true;
       const note = await new Promise<string | null>((resolve) => {
         setReview({
@@ -1101,7 +1168,14 @@ function App() {
   const hasPanel = layer && layer !== "welcome";
   return (
     <>
-      {review && <HistoryReview review={review} t={t} />}
+      {review && (
+        <HistoryReview
+          stop={run ? stop : undefined}
+          key={review.manual?.count ?? "send"}
+          review={review}
+          t={t}
+        />
+      )}
       {layer === "welcome" ? (
         <>
           <div className="langtop">{language}</div>
@@ -1757,9 +1831,48 @@ function App() {
                       </option>
                     </select>
                   )}
-                  <button className="quiet" onClick={settingsPage}>
+                  <button
+                    className="quiet"
+                    onClick={() => {
+                      section("prompts");
+                      show("settings");
+                    }}
+                  >
                     <Icon name="Settings2" />
                     {t("提示词", "提示詞", "Prompt")}
+                  </button>
+                  <button
+                    className="quiet compactButton"
+                    data-active={!!c.compression}
+                    onClick={() => compress()}
+                    disabled={!!run?.msg.ask}
+                    title={
+                      run
+                        ? t(
+                            "只调整后续请求，当前请求保持不变",
+                            "僅調整後續請求，目前請求保持不變",
+                            "Applies to future requests only",
+                          )
+                        : t(
+                            "选择旧问答，预览并保存摘要",
+                            "選擇舊問答，預覽並儲存摘要",
+                            "Review and save a summary of earlier turns",
+                          )
+                    }
+                    aria-label={t(
+                      "压缩上下文",
+                      "壓縮上下文",
+                      "Compress context",
+                    )}
+                  >
+                    <Icon name="Minimize2" />
+                    {t("压缩上下文", "壓縮上下文", "Compress context")}
+                    {c.compression && (
+                      <span>
+                        {c.compression.indices.length / 2}{" "}
+                        {t("轮", "輪", "pairs")}
+                      </span>
+                    )}
                   </button>
                   <div className="grow" />
                   {run ? (
