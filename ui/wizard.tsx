@@ -24,9 +24,25 @@ export default function Wizard({
     [query, search] = useState(""),
     [tested, test] = useState(false),
     [latency, ms] = useState(0);
-  const secret = useRef(""),
+  const handle = useRef(""),
     input = useRef<HTMLInputElement>(null);
+  function discard() {
+    if (handle.current)
+      void invoke("discard_key", { handle: handle.current }).catch(() => {});
+    handle.current = "";
+  }
+  useEffect(() => () => discard(), []);
   const patch = (x: Partial<Provider>) => {
+    if (
+      "base" in x ||
+      "protocol" in x ||
+      "raw" in x ||
+      "auth" in x ||
+      "header" in x ||
+      (x.extra && x.extra.proxy !== p.extra?.proxy)
+    )
+      discard();
+
     set({ ...p, ...x });
     fail("");
     test(false);
@@ -56,11 +72,12 @@ export default function Wizard({
       active = false;
     };
   }, [p]);
-  function next() {
+  async function next() {
     if (step === 1) {
-      secret.current = input.current?.value.trim() || "";
+      const value = input.current?.value.trim() || "";
       if (
-        !secret.current &&
+        !value &&
+        !handle.current &&
         (!current || current.missingKey) &&
         p.auth !== "none"
       ) {
@@ -83,6 +100,19 @@ export default function Wizard({
         )
       )
         return;
+      if (value && p.auth !== "none") {
+        wait(true);
+        try {
+          handle.current = await invoke<string>("stage_key", { p, value });
+          if (input.current) input.current.value = "";
+          show(false);
+        } catch (e) {
+          fail(String(e));
+          return;
+        } finally {
+          wait(false);
+        }
+      }
     }
     fail("");
     go(step + 1);
@@ -94,7 +124,7 @@ export default function Wizard({
     try {
       const found = await invoke<string[]>("models", {
         p,
-        key: secret.current,
+        key: handle.current,
       });
       list([...new Set([...p.models, ...found])]);
       ms(Math.round(performance.now() - start));
@@ -130,7 +160,7 @@ export default function Wizard({
       const ok = await invoke<boolean>("probe", {
         p,
         model: selected,
-        key: secret.current,
+        key: handle.current,
         feature,
       });
       if (ok)
@@ -170,8 +200,8 @@ export default function Wizard({
     };
     wait(true);
     try {
-      await invoke("configure", { p: data, key: secret.current });
-      secret.current = "";
+      await invoke("configure", { p: data, key: handle.current });
+      handle.current = "";
       complete({ ...data, missingKey: false });
     } catch (e) {
       fail(String(e));
@@ -264,17 +294,23 @@ export default function Wizard({
               <div className="row">
                 <input
                   ref={input}
-                  defaultValue={secret.current}
+                  defaultValue=""
                   autoComplete="off"
                   type={visible ? "text" : "password"}
                   placeholder={
-                    current
+                    handle.current
                       ? t(
-                          "留空保留原密钥",
-                          "留空保留原金鑰",
-                          "Leave empty to keep key",
+                          "已临时加密，留空沿用",
+                          "已暫時加密，留空沿用",
+                          "Staged. Leave blank to keep",
                         )
-                      : ""
+                      : current && !current.missingKey
+                        ? t(
+                            "留空保留原密钥",
+                            "留空保留原金鑰",
+                            "Leave empty to keep key",
+                          )
+                        : ""
                   }
                 />
                 <button

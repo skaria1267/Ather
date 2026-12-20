@@ -1,3 +1,4 @@
+import { RateDelay } from "./controls";
 import { LocalData } from "./data";
 import { CodeCopy, DirectorySummary } from "./preview";
 import {
@@ -85,6 +86,7 @@ type Layer =
   | "";
 type Run = { id: string; thread: string; msg: Message };
 function App() {
+  const [settingsTab, section] = useState("providers");
   const [d, set] = useState<Data>(initial),
     [ps, providers] = useState<Provider[]>([]),
     [loaded, ready] = useState(false);
@@ -183,6 +185,7 @@ function App() {
     if (folder) panel(window.innerWidth >= 960);
   }
   function settingsPage() {
+    section("providers");
     show("settings");
   }
   function wizard(old?: Provider) {
@@ -576,6 +579,31 @@ function App() {
     ),
   ) {
     if (sending.current || !p) return;
+    if (base.rules && base.folder) {
+      try {
+        const rules = await invoke<{ hash: string }>("inspect", {
+          folder: base.folder,
+          path: "",
+          mode: "rules",
+        });
+        if (rules.hash !== base.rules) {
+          patch(base.id, { panelTab: "files" });
+          panel(true);
+          toast(
+            t(
+              "项目规则已变化，请重新查看并确认",
+              "專案規則已變更，請重新檢視並確認",
+              "Project rules changed. Review them again.",
+            ),
+          );
+          return;
+        }
+      } catch (e) {
+        fail(e);
+        return;
+      }
+      if (sending.current) return;
+    }
     if (base.search === "native" && p.protocol === "chat") {
       toast(
         t(
@@ -726,7 +754,10 @@ function App() {
       const status = err.match(/^HTTP (\d+)/);
       msg = {
         ...msg,
-        error: err,
+        error: err.startsWith("HTTP 429 ") ? "HTTP 429" : err,
+        retryAt: err.startsWith("HTTP 429 ")
+          ? Date.now() + Number(err.split(" ")[2]) * 1000
+          : undefined,
         status: status ? Number(status[1]) : msg.status,
       };
     } finally {
@@ -1369,6 +1400,7 @@ function App() {
                         <div className="diagnostic" role="alert">
                           <Icon name="AlertTriangle" />
                           {errorText(m.error, lang)}
+                          {m.retryAt && <RateDelay until={m.retryAt} t={t} />}
                           {m.error === "empty" && m.thought && (
                             <small>
                               {t(
@@ -1554,7 +1586,10 @@ function App() {
                   )}
                   onChange={(e) => {
                     patch(c.id, { draft: e.target.value });
-                    if (c.folder && e.target.value.endsWith("@")) panel(true);
+                    if (c.folder && e.target.value.endsWith("@")) {
+                      patch(c.id, { panelTab: "files" });
+                      panel(true);
+                    }
                   }}
                   onPaste={(e) => {
                     if (e.clipboardData.files.length) {
@@ -1688,90 +1723,111 @@ function App() {
                 {t("会话详情", "對話詳細資訊", "Chat details")}
                 {icon("X", cancel, togglePanel)}
               </h2>
-              <p>{title(c)}</p>
-              <small>{c.folder}</small>
-              {!c.folder && (
-                <button
-                  disabled={!!run}
-                  onClick={async () => {
-                    try {
-                      const dir = await invoke<string>("private_folder", {
-                        thread: c.id,
-                      });
-                      patch(c.id, {
-                        folder: dir,
-                        mode: "auto",
-                        rules: "",
-                        owned: true,
-                      });
-                    } catch (e) {
-                      fail(e);
-                    }
-                  }}
-                >
-                  <Icon name="Folder" />
-                  {t(
-                    "为本会话创建独立成果目录",
-                    "為此對話建立獨立成果目錄",
-                    "Create private output folder for this chat",
-                  )}
-                </button>
-              )}
-              {c.folder && (
-                <button
-                  disabled={!!run}
-                  onClick={() =>
-                    confirm(
-                      t(
-                        "只解除关联，磁盘文件会保留。继续？",
-                        "只解除關聯，磁碟檔案會保留。繼續？",
-                        "Unlink folder? Files will stay on disk.",
-                      ),
-                    ) && patch(c.id, { folder: "", rules: "" })
-                  }
-                >
-                  {t("移除关联", "移除關聯", "Unlink folder")}
-                </button>
-              )}
-              {c.folder && (
-                <div className="row wrap">
-                  <button disabled={!!run} onClick={() => start(c.folder)}>
-                    <Icon name="Plus" />
-                    {label}
-                  </button>
+              <div className="panelTabs">
+                {Object.entries({
+                  files: t("文件", "檔案", "Files"),
+                  tasks: t("任务", "工作", "Tasks"),
+                  changes: t("变更", "變更", "Changes"),
+                  usage: t("用量", "用量", "Usage"),
+                  branches: t("分支", "分支", "Branches"),
+                }).map(([key, name]) => (
                   <button
-                    disabled={!!run || !p}
-                    onClick={() => {
-                      const folder = c.folder!;
-                      update({
-                        projects: {
-                          ...d.projects,
-                          [folder]: {
-                            ...d.projects?.[folder],
-                            model: c.model,
-                            provider: c.provider,
-                            preset: c.preset,
-                            mode: c.mode,
-                            exclusions: c.exclusions,
-                          },
-                        },
-                      });
-                      toast(
-                        t(
-                          "已保存工作区默认设置",
-                          "已儲存工作區預設設定",
-                          "Workspace defaults saved",
-                        ),
-                      );
-                    }}
+                    aria-pressed={(c.panelTab || "files") === key}
+                    key={key}
+                    onClick={() => patch(c.id, { panelTab: key })}
                   >
-                    {t(
-                      "保存模型、预设和模式为项目默认",
-                      "儲存模型、預設和模式為專案預設值",
-                      "Save model, preset and mode as defaults",
-                    )}
+                    {name}
                   </button>
-                </div>
+                ))}
+              </div>
+              {(!c.panelTab || c.panelTab === "files") && (
+                <>
+                  <p>{title(c)}</p>
+                  <small>{c.folder}</small>
+                  {!c.folder && (
+                    <button
+                      disabled={!!run}
+                      onClick={async () => {
+                        try {
+                          const dir = await invoke<string>("private_folder", {
+                            thread: c.id,
+                          });
+                          patch(c.id, {
+                            folder: dir,
+                            mode: "auto",
+                            rules: "",
+                            owned: true,
+                          });
+                        } catch (e) {
+                          fail(e);
+                        }
+                      }}
+                    >
+                      <Icon name="Folder" />
+                      {t(
+                        "为本会话创建独立成果目录",
+                        "為此對話建立獨立成果目錄",
+                        "Create private output folder for this chat",
+                      )}
+                    </button>
+                  )}
+                  {c.folder && (
+                    <button
+                      disabled={!!run}
+                      onClick={() =>
+                        confirm(
+                          t(
+                            "只解除关联，磁盘文件会保留。继续？",
+                            "只解除關聯，磁碟檔案會保留。繼續？",
+                            "Unlink folder? Files will stay on disk.",
+                          ),
+                        ) && patch(c.id, { folder: "", rules: "" })
+                      }
+                    >
+                      {t("移除关联", "移除關聯", "Unlink folder")}
+                    </button>
+                  )}
+                  {c.folder && (
+                    <div className="row wrap">
+                      <button disabled={!!run} onClick={() => start(c.folder)}>
+                        <Icon name="Plus" />
+                        {label}
+                      </button>
+                      <button
+                        disabled={!!run || !p}
+                        onClick={() => {
+                          const folder = c.folder!;
+                          update({
+                            projects: {
+                              ...d.projects,
+                              [folder]: {
+                                ...d.projects?.[folder],
+                                model: c.model,
+                                provider: c.provider,
+                                preset: c.preset,
+                                mode: c.mode,
+                                exclusions: c.exclusions,
+                              },
+                            },
+                          });
+                          toast(
+                            t(
+                              "已保存工作区默认设置",
+                              "已儲存工作區預設設定",
+                              "Workspace defaults saved",
+                            ),
+                          );
+                        }}
+                      >
+                        {t(
+                          "保存模型、预设和模式为项目默认",
+                          "儲存模型、預設和模式為專案預設值",
+                          "Save model, preset and mode as defaults",
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
               <Panel
                 c={c}
@@ -1781,27 +1837,39 @@ function App() {
                 fail={fail}
                 patch={(v) => patch(c.id, v)}
               />
-              <h3>{t("分支", "分支", "Branches")}</h3>
-              {variants.map((x, i) => (
-                <button
-                  key={x.id}
-                  className={"row option " + (x.id === c.id ? "selected" : "")}
-                  onClick={() => select(x.id)}
-                >
-                  {i + 1}. {title(x)}
-                </button>
-              ))}
-              <Usage c={c} t={t} />{" "}
-              <h3>{t("最近一轮用量", "最近一輪用量", "Last request usage")}</h3>
-              <pre>
-                {JSON.stringify(
-                  c.messages.filter((x) => x.role === "assistant").at(-1)
-                    ?.usage,
-                  null,
-                  2,
-                )?.replace(/^null$/, t("未知", "未知", "Unknown")) ||
-                  t("未知", "未知", "Unknown")}
-              </pre>
+              {c.panelTab === "branches" && (
+                <>
+                  <h3>{t("分支", "分支", "Branches")}</h3>
+                  {variants.map((x, i) => (
+                    <button
+                      key={x.id}
+                      className={
+                        "row option " + (x.id === c.id ? "selected" : "")
+                      }
+                      onClick={() => select(x.id)}
+                    >
+                      {i + 1}. {title(x)}
+                    </button>
+                  ))}
+                </>
+              )}
+              {c.panelTab === "usage" && (
+                <>
+                  <Usage c={c} t={t} />{" "}
+                  <h3>
+                    {t("最近一轮用量", "最近一輪用量", "Last request usage")}
+                  </h3>
+                  <pre>
+                    {JSON.stringify(
+                      c.messages.filter((x) => x.role === "assistant").at(-1)
+                        ?.usage,
+                      null,
+                      2,
+                    )?.replace(/^null$/, t("未知", "未知", "Unknown")) ||
+                      t("未知", "未知", "Unknown")}
+                  </pre>
+                </>
+              )}
             </section>
           )}
         </div>
@@ -1821,7 +1889,12 @@ function App() {
               close={close}
             />
           ) : (
-            <section role="dialog" className="modal">
+            <section
+              role="dialog"
+              className={
+                "modal" + (layer === "settings" ? " settingsFrame" : "")
+              }
+            >
               <h2>
                 {layer === "settings"
                   ? settings
@@ -1880,198 +1953,247 @@ function App() {
               )}
               {layer === "settings" && (
                 <>
-                  <div className="row">
-                    {language}
-                    <div className="grow" />
-                    <select
-                      aria-label={t("主题", "主題", "Theme")}
-                      value={d.theme}
-                      onChange={(e) => update({ theme: +e.target.value })}
-                    >
-                      {[
-                        t("跟随系统", "跟隨系統", "System"),
-                        t("浅色", "淺色", "Light"),
-                        t("深色", "深色", "Dark"),
-                      ].map((s, i) => (
-                        <option value={i} key={i}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <h3>
-                    {t("供应商与模型", "供應商與模型", "Providers and models")}
-                  </h3>
-                  {ps.map((a) => (
-                    <div key={a.id} className="row">
+                  <div className="settingsNav">
+                    {Object.entries({
+                      providers: t("供应商与模型", "供應商與模型", "Providers"),
+                      prompts: t("提示词", "提示詞", "Prompts"),
+                      naming: t("会话命名", "對話命名", "Naming"),
+                      web: t("联网与预算", "連網與預算", "Web and limits"),
+                      apps: t("本地应用", "本機應用", "Local apps"),
+                      display: t("语言与外观", "語言與外觀", "Appearance"),
+                      data: t("数据与关于", "資料與關於", "Data and about"),
+                    }).map(([key, name]) => (
                       <button
-                        disabled={!!run}
-                        className="option row"
-                        onClick={() => wizard(a)}
+                        key={key}
+                        aria-pressed={settingsTab === key}
+                        onClick={() => section(key)}
                       >
-                        {a.name} · {protocols[a.protocol]} ({a.models.length}){" "}
-                        {a.missingKey &&
-                          t("需要密钥", "需要金鑰", "Key required")}{" "}
-                        <Icon name="FilePenLine" />
+                        {name}
                       </button>
-                      {icon(
-                        "Trash2",
-                        t("移除供应商", "移除供應商", "Remove provider"),
-                        async () => {
-                          if (
-                            confirm(
-                              t(
-                                "移除供应商和密钥？",
-                                "移除供應商和金鑰？",
-                                "Delete provider and credentials?",
-                              ),
-                            )
-                          ) {
-                            try {
-                              await invoke("forget", { id: a.id });
-                              providers(ps.filter((x) => x.id !== a.id));
-                            } catch (e) {
-                              fail(e);
+                    ))}
+                  </div>
+                  <div className="settingsBody" key={settingsTab}>
+                    {settingsTab === "display" && (
+                      <div className="row">
+                        {language}
+                        <div className="grow" />
+                        <select
+                          aria-label={t("主题", "主題", "Theme")}
+                          value={d.theme}
+                          onChange={(e) => update({ theme: +e.target.value })}
+                        >
+                          {[
+                            t("跟随系统", "跟隨系統", "System"),
+                            t("浅色", "淺色", "Light"),
+                            t("深色", "深色", "Dark"),
+                          ].map((s, i) => (
+                            <option value={i} key={i}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {settingsTab === "providers" && (
+                      <>
+                        <h3>
+                          {t(
+                            "供应商与模型",
+                            "供應商與模型",
+                            "Providers and models",
+                          )}
+                        </h3>
+                        {ps.map((a) => (
+                          <div key={a.id} className="row">
+                            <button
+                              disabled={!!run}
+                              className="option row"
+                              onClick={() => wizard(a)}
+                            >
+                              {a.name} · {protocols[a.protocol]} (
+                              {a.models.length}){" "}
+                              {a.missingKey &&
+                                t("需要密钥", "需要金鑰", "Key required")}{" "}
+                              <Icon name="FilePenLine" />
+                            </button>
+                            {icon(
+                              "Trash2",
+                              t("移除供应商", "移除供應商", "Remove provider"),
+                              async () => {
+                                if (
+                                  confirm(
+                                    t(
+                                      "移除供应商和密钥？",
+                                      "移除供應商和金鑰？",
+                                      "Delete provider and credentials?",
+                                    ),
+                                  )
+                                ) {
+                                  try {
+                                    await invoke("forget", { id: a.id });
+                                    providers(ps.filter((x) => x.id !== a.id));
+                                  } catch (e) {
+                                    fail(e);
+                                  }
+                                }
+                              },
+                              !!run,
+                            )}
+                          </div>
+                        ))}
+                        <button
+                          className="option row"
+                          disabled={!!run}
+                          onClick={() => wizard()}
+                        >
+                          <Icon name="Plus" />
+                          {connect}
+                        </button>
+                      </>
+                    )}
+                    {settingsTab === "data" && (
+                      <LocalData
+                        d={d}
+                        c={c}
+                        ps={ps}
+                        t={t}
+                        fail={fail}
+                        update={update}
+                        busy={!!run}
+                        forget={(id) =>
+                          providers((items) =>
+                            items.map((a) =>
+                              a.id === id ? { ...a, missingKey: true } : a,
+                            ),
+                          )
+                        }
+                      />
+                    )}
+                    {settingsTab === "prompts" && (
+                      <Presets
+                        d={d}
+                        c={c}
+                        update={update}
+                        t={t}
+                        select={(preset) => patch(c.id, { preset })}
+                        fail={fail}
+                      />
+                    )}
+                    <Preferences
+                      page={settingsTab}
+                      d={d}
+                      c={c}
+                      ps={ps}
+                      fail={fail}
+                      update={update}
+                    />{" "}
+                    {settingsTab === "display" && (
+                      <details open className="pref">
+                        <summary>
+                          {t(
+                            "外观与阅读",
+                            "外觀與閱讀",
+                            "Appearance and reading",
+                          )}
+                        </summary>
+                        <label>
+                          {t("正文字号", "正文字號", "Message font size")}{" "}
+                          {d.appearance?.size || 14} px
+                          <input
+                            type="range"
+                            min="12"
+                            max="22"
+                            value={d.appearance?.size || 14}
+                            onChange={(e) =>
+                              update({
+                                appearance: {
+                                  ...d.appearance,
+                                  size: +e.target.value,
+                                },
+                              })
                             }
-                          }
-                        },
-                        !!run,
+                          />
+                        </label>
+                        <label className="row">
+                          <input
+                            type="checkbox"
+                            checked={!!d.appearance?.compact}
+                            onChange={(e) =>
+                              update({
+                                appearance: {
+                                  ...d.appearance,
+                                  compact: e.target.checked,
+                                },
+                              })
+                            }
+                          />
+                          {t("紧凑布局", "緊湊版面", "Compact layout")}
+                        </label>
+                        <label>
+                          {t("思考内容", "思考內容", "Reasoning")}
+                          <select
+                            value={d.appearance?.thinking || "fold"}
+                            onChange={(e) =>
+                              update({
+                                appearance: {
+                                  ...d.appearance,
+                                  thinking: e.target.value,
+                                },
+                              })
+                            }
+                          >
+                            <option value="fold">
+                              {t("默认折叠", "預設摺疊", "Collapsed")}
+                            </option>
+                            <option value="open">
+                              {t("默认展开", "預設展開", "Expanded")}
+                            </option>
+                            <option value="hidden">
+                              {t("不显示预览", "不顯示預覽", "Hide preview")}
+                            </option>
+                          </select>
+                        </label>
+                      </details>
+                    )}
+                    {settingsTab === "naming" && (
+                      <>
+                        <h3>{t("会话命名", "對話命名", "Chat titles")}</h3>
+                        <label className="row">
+                          <input
+                            type="checkbox"
+                            checked={d.auto}
+                            onChange={(e) => update({ auto: e.target.checked })}
+                          />
+                          {t(
+                            "截取首条消息，最多 24 字",
+                            "截取首則訊息，最多 24 字",
+                            "Use first 24 characters of first message",
+                          )}
+                        </label>
+                      </>
+                    )}
+                    {settingsTab === "prompts" && (
+                      <label>
+                        {t(
+                          "全局系统提示词",
+                          "全域系統提示詞",
+                          "Global system prompt",
+                        )}
+                        <textarea
+                          rows={5}
+                          value={d.prompt}
+                          onChange={(e) => update({ prompt: e.target.value })}
+                        />
+                      </label>
+                    )}
+                    <small>
+                      {t(
+                        "聊天和图片保存在本机，API 密钥由 Windows DPAPI 保护。",
+                        "對話與圖片儲存在本機，API 金鑰由 Windows DPAPI 保護。",
+                        "Chats and images are stored locally. Keys use Windows DPAPI.",
                       )}
-                    </div>
-                  ))}
-                  <button
-                    className="option row"
-                    disabled={!!run}
-                    onClick={() => wizard()}
-                  >
-                    <Icon name="Plus" />
-                    {connect}
-                  </button>
-                  <LocalData
-                    d={d}
-                    c={c}
-                    ps={ps}
-                    t={t}
-                    fail={fail}
-                    update={update}
-                    busy={!!run}
-                    forget={(id) =>
-                      providers((items) =>
-                        items.map((a) =>
-                          a.id === id ? { ...a, missingKey: true } : a,
-                        ),
-                      )
-                    }
-                  />
-                  <Presets
-                    d={d}
-                    c={c}
-                    update={update}
-                    t={t}
-                    select={(preset) => patch(c.id, { preset })}
-                    fail={fail}
-                  />
-                  <Preferences
-                    d={d}
-                    c={c}
-                    ps={ps}
-                    fail={fail}
-                    update={update}
-                  />{" "}
-                  <details className="pref">
-                    <summary>
-                      {t("外观与阅读", "外觀與閱讀", "Appearance and reading")}
-                    </summary>
-                    <label>
-                      {t("正文字号", "正文字號", "Message font size")}{" "}
-                      {d.appearance?.size || 14} px
-                      <input
-                        type="range"
-                        min="12"
-                        max="22"
-                        value={d.appearance?.size || 14}
-                        onChange={(e) =>
-                          update({
-                            appearance: {
-                              ...d.appearance,
-                              size: +e.target.value,
-                            },
-                          })
-                        }
-                      />
-                    </label>
-                    <label className="row">
-                      <input
-                        type="checkbox"
-                        checked={!!d.appearance?.compact}
-                        onChange={(e) =>
-                          update({
-                            appearance: {
-                              ...d.appearance,
-                              compact: e.target.checked,
-                            },
-                          })
-                        }
-                      />
-                      {t("紧凑布局", "緊湊版面", "Compact layout")}
-                    </label>
-                    <label>
-                      {t("思考内容", "思考內容", "Reasoning")}
-                      <select
-                        value={d.appearance?.thinking || "fold"}
-                        onChange={(e) =>
-                          update({
-                            appearance: {
-                              ...d.appearance,
-                              thinking: e.target.value,
-                            },
-                          })
-                        }
-                      >
-                        <option value="fold">
-                          {t("默认折叠", "預設摺疊", "Collapsed")}
-                        </option>
-                        <option value="open">
-                          {t("默认展开", "預設展開", "Expanded")}
-                        </option>
-                        <option value="hidden">
-                          {t("不显示预览", "不顯示預覽", "Hide preview")}
-                        </option>
-                      </select>
-                    </label>
-                  </details>
-                  <h3>{t("会话命名", "對話命名", "Chat titles")}</h3>
-                  <label className="row">
-                    <input
-                      type="checkbox"
-                      checked={d.auto}
-                      onChange={(e) => update({ auto: e.target.checked })}
-                    />
-                    {t(
-                      "截取首条消息，最多 24 字",
-                      "截取首則訊息，最多 24 字",
-                      "Use first 24 characters of first message",
-                    )}
-                  </label>
-                  <label>
-                    {t(
-                      "全局系统提示词",
-                      "全域系統提示詞",
-                      "Global system prompt",
-                    )}
-                    <textarea
-                      rows={5}
-                      value={d.prompt}
-                      onChange={(e) => update({ prompt: e.target.value })}
-                    />
-                  </label>
-                  <small>
-                    {t(
-                      "聊天和图片保存在本机，API 密钥由 Windows DPAPI 保护。",
-                      "對話與圖片儲存在本機，API 金鑰由 Windows DPAPI 保護。",
-                      "Chats and images are stored locally. Keys use Windows DPAPI.",
-                    )}
-                  </small>
+                    </small>
+                  </div>
                 </>
               )}
               {(layer === "model" || layer === "history") && (
@@ -2112,6 +2234,18 @@ function App() {
                               <Icon name="Star" />
                             )}
                             {m}
+                            <span className="grow" />
+                            {a.extra?.caps?.[m]?.image === "yes" && (
+                              <small>{t("图片", "圖片", "Vision")}</small>
+                            )}
+                            {a.extra?.caps?.[m]?.tools === "yes" && (
+                              <small>{t("工具", "工具", "Tools")}</small>
+                            )}
+                            {a.missingKey && (
+                              <small>
+                                {t("需要密钥", "需要金鑰", "Key required")}
+                              </small>
+                            )}
                             {p?.id === a.id && m === c.model && (
                               <Icon name="Check" />
                             )}

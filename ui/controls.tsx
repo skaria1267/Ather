@@ -313,6 +313,7 @@ export function diagnostics(m: Message) {
     request: m.requestId,
     latencyMs: m.latency,
     events: m.events,
+    eventTypes: m.eventTypes,
     finish: m.finish,
     stream: m.stream,
     usage: m.usage,
@@ -414,4 +415,23 @@ export function bill(p: Provider, usage?: Record<string, number>) {
       (usage.cache_creation_input_tokens || 0) * price[3]) /
     1000000
   );
+}
+
+export function RateDelay({ until, t }: { until: number; t: T }) {
+  const [now, set] = useState(Date.now);
+  useEffect(() => {
+    if (until <= Date.now()) return;
+    const timer = setInterval(() => {
+      const time = Date.now();
+      set(time);
+      if (time >= until) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [until]);
+  return now < until ? (
+    <small>
+      {t("服务端建议等待", "伺服器建議等候", "Suggested wait")}{" "}
+      {Math.ceil((until - now) / 1000)} s
+    </small>
+  ) : null;
 }

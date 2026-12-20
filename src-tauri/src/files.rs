@@ -239,9 +239,13 @@ pub fn inspect(folder: String, path: String, mode: String) -> Result<Value> {
         "preview" => Ok(json!(text(&dir, &path)?)),
         "rules" => {
             let data = read(&dir, "AGENTS.md", 32768)?;
-            Ok(
-                json!({"text":String::from_utf8(data.clone()).map_err(|_|"format")?,"hash":hash(&data)}),
-            )
+            let text = String::from_utf8(data.clone()).map_err(|_| "format")?;
+            let lines: Vec<_> = text
+                .lines()
+                .take(1000)
+                .map(|line| hash(line.as_bytes()))
+                .collect();
+            Ok(json!({"text":text,"hash":hash(&data),"lines":lines}))
         }
         _ => Err("blocked".into()),
     }

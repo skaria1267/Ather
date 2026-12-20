@@ -78,6 +78,7 @@ export function LocalData({
   }
   return (
     <details
+      open
       className="pref"
       onToggle={(e) => {
         if (e.currentTarget.open)

@@ -52,6 +52,10 @@ try {
           case "save":
             localStorage.state = JSON.stringify(a.data);
             break;
+          case "stage_key":
+            return "mock-handle";
+          case "discard_key":
+            return;
           case "resolve":
             return "https://sample.example/v1/chat/completions";
           case "probe":

@@ -55,6 +55,8 @@ export type Message = {
   source?: string;
   provider?: string;
   events?: number;
+  retryAt?: number;
+  eventTypes?: Record<string, number>;
   usage?: Record<string, number>;
   error?: string;
   ms?: number;
@@ -65,12 +67,14 @@ export type Thread = {
   preset?: string;
   switchNote?: string;
   panelOpen?: boolean;
+  panelTab?: string;
   exclusions?: string;
   draftFile?: boolean;
   namingUsage?: Record<string, number>;
   mode?: string;
   search?: string;
   rules?: string;
+  ruleLines?: string[];
   id: string;
   title: string;
   source: "default" | "auto" | "manual";
@@ -175,6 +179,7 @@ export const protocols: Record<string, string> = {
   claude: "Anthropic Messages",
 };
 export const errorText = (e: string, n: number) => {
+  if (e.startsWith("HTTP 429 ")) e = "HTTP 429";
   const rows: Record<string, string[]> = {
     uncertain: [
       "外部提交状态不明，请到目标网站核实，切勿重复提交",

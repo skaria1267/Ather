@@ -2,6 +2,7 @@
 mod agent;
 mod changes;
 mod config;
+mod credentials;
 mod docs;
 mod files;
 mod host;
@@ -81,7 +82,7 @@ impl Store {
             return Ok(String::new());
         }
         if !key.trim().is_empty() {
-            return Ok(key.trim().to_owned());
+            return credentials::resolve(self, p, &key);
         }
         let (old, b) = self.read(&p.id).map_err(|_| "key")?;
         if old.base != p.base
@@ -174,6 +175,8 @@ fn configure(store: State<Store>, p: Provider, key: String) -> Result<()> {
         params![p.id, serde_json::to_string(&p).map_err(|_| "config")?, b],
     )
     .map_err(|_| "storage")?;
+    tx.execute("DELETE FROM staged_keys WHERE provider=?", [&p.id])
+        .map_err(|_| "storage")?;
     tx.commit().map_err(|_| "storage")?;
     Ok(())
 }
@@ -350,6 +353,8 @@ fn main() {
             load,
             save,
             configure,
+            credentials::stage_key,
+            credentials::discard_key,
             storage::clear_key,
             storage::data_info,
             forget,

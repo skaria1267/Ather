@@ -462,7 +462,11 @@ export function Panel({
     [viewPath, setPath] = useState(""),
     [logs, history] = useState<Log[]>([]),
     [count, refresh] = useState(0),
-    [rules, setRules] = useState<{ hash: string; text: string }>();
+    [rules, setRules] = useState<{
+      hash: string;
+      text: string;
+      lines: string[];
+    }>();
   useEffect(() => {
     let alive = true;
     if (c.folder)
@@ -476,6 +480,27 @@ export function Panel({
       alive = false;
     };
   }, [c.id, c.folder, path, count, busy, c.messages.length]);
+  useEffect(() => {
+    let valid = true;
+    if (c.rules && c.folder && !busy)
+      invoke<{ hash: string; text: string; lines: string[] }>("inspect", {
+        folder: c.folder,
+        path: "",
+        mode: "rules",
+      })
+        .then((next) => {
+          if (valid && c.rules !== next.hash) {
+            setRules(next);
+            patch({ rules: "" });
+          }
+        })
+        .catch(() => {
+          if (valid) patch({ rules: "" });
+        });
+    return () => {
+      valid = false;
+    };
+  }, [busy, count, c.folder, c.rules]);
   const inspect = async (name: string) => {
     setPath(name);
     try {
@@ -502,7 +527,7 @@ export function Panel({
   };
   return (
     <>
-      {c.folder && (
+      {(!c.panelTab || c.panelTab === "files") && c.folder && (
         <>
           <div className="row">
             <b>{t("工作区", "工作區", "Workspace")}</b>
@@ -584,11 +609,36 @@ export function Panel({
           </button>
           {rules && (
             <>
-              <pre>{rules.text}</pre>
+              {c.ruleLines && (
+                <small>
+                  {t(
+                    "与上次授权相比，标注行号或内容有变动的行。旧行数",
+                    "與上次授權相比，標示行號或內容有改變的行。舊行數",
+                    "Changed lines by position since approval. Previous line count",
+                  )}{" "}
+                  {c.ruleLines.length}
+                </small>
+              )}
+              <pre>
+                {rules.text.split(/\r?\n/).map((line, i) => (
+                  <span
+                    key={i}
+                    className={
+                      c.ruleLines &&
+                      (!rules.lines[i] || rules.lines[i] !== c.ruleLines[i])
+                        ? "changedLine"
+                        : ""
+                    }
+                  >
+                    {i + 1} {line}
+                    {"\n"}
+                  </span>
+                ))}
+              </pre>
               <button
                 disabled={busy}
                 onClick={() => {
-                  patch({ rules: rules.hash });
+                  patch({ rules: rules.hash, ruleLines: rules.lines });
                   setRules(undefined);
                 }}
               >
@@ -602,29 +652,56 @@ export function Panel({
           )}
         </>
       )}
-      <Charges c={c} t={t} />
-      <Export
-        name="Aether-activity"
-        t={t}
-        fail={fail}
-        data={c.messages.filter((m) => m.role === "assistant").map(diagnostics)}
-      />
-      {!!logs.length && (
-        <details>
-          <summary>
-            {t("任务与变更", "工作與變更", "Tasks and changes")} ({logs.length})
-          </summary>
-          {!busy && logs[0].kind !== "end" && (
-            <p className="error">
-              {t(
-                "上次任务中断，请先核实文件，不会自动重试。",
-                "上次工作中斷，請先核實檔案，不會自動重試。",
-                "Interrupted. Check files before retrying. No automatic replay.",
-              )}
-            </p>
+      {c.panelTab === "usage" && <Charges c={c} t={t} />}
+      {c.panelTab === "changes" && (
+        <>
+          {logs.some((e) => e.file) ? (
+            logs
+              .filter((e) => e.file)
+              .map((e, i) => (
+                <FileCard key={e.file!.hash + i} e={e} t={t} fail={fail} />
+              ))
+          ) : (
+            <small>
+              {t("暂无成果记录", "尚無成果記錄", "No artifacts yet")}
+            </small>
           )}
-          <Trail logs={logs} t={t} fail={fail} />
-        </details>
+        </>
+      )}
+      {c.panelTab === "tasks" && (
+        <>
+          <Export
+            name="Aether-activity"
+            t={t}
+            fail={fail}
+            data={c.messages
+              .filter((m) => m.role === "assistant")
+              .map(diagnostics)}
+          />
+          {!logs.length && (
+            <small>
+              {t("暂无任务记录", "尚無工作記錄", "No activity yet")}
+            </small>
+          )}
+          {!!logs.length && (
+            <details open>
+              <summary>
+                {t("任务与变更", "工作與變更", "Tasks and changes")} (
+                {logs.length})
+              </summary>
+              {!busy && logs[0].kind !== "end" && (
+                <p className="error">
+                  {t(
+                    "上次任务中断，请先核实文件，不会自动重试。",
+                    "上次工作中斷，請先核實檔案，不會自動重試。",
+                    "Interrupted. Check files before retrying. No automatic replay.",
+                  )}
+                </p>
+              )}
+              <Trail logs={logs} t={t} fail={fail} />
+            </details>
+          )}
+        </>
       )}
     </>
   );
@@ -694,12 +771,14 @@ export function Usage({ c, t }: { c: Thread; t: T }) {
 }
 
 export function Preferences({
+  page,
   d,
   c,
   ps,
   update,
   fail,
 }: {
+  page: string;
   d: Data;
   c: Thread;
   ps: Provider[];
@@ -787,7 +866,7 @@ export function Preferences({
   const snapshot = () => set({ versions: [blocks, ...versions].slice(0, 8) });
   return (
     <>
-      <details className="pref">
+      <details open hidden={page !== "prompts"} className="pref">
         <summary>
           {t(
             "提示词组装与预览",
@@ -1010,7 +1089,7 @@ export function Preferences({
         {body && <pre>{body}</pre>}
         <Export name="Aether-prompts" data={{ blocks }} t={t} fail={fail} />
       </details>
-      <details className="pref">
+      <details open hidden={page !== "naming"} className="pref">
         <summary>
           {t("模型命名与用量", "模型命名與用量", "Model titles and usage")}
         </summary>
@@ -1084,7 +1163,7 @@ export function Preferences({
         </button>
         {c.namingUsage && <pre>{JSON.stringify(c.namingUsage, null, 2)}</pre>}
       </details>
-      <details className="pref">
+      <details open hidden={page !== "web"} className="pref">
         <summary>
           {t("联网与执行预算", "連網與執行預算", "Web and execution limits")}
         </summary>
@@ -1158,7 +1237,7 @@ export function Preferences({
           )}
         </small>
       </details>
-      <details className="pref">
+      <details open hidden={page !== "apps"} className="pref">
         <summary>
           {t(
             "本地应用与权限",

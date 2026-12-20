@@ -7,6 +7,7 @@ pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS images(hash TEXT PRIMARY KEY, url TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS submissions(thread TEXT PRIMARY KEY,run TEXT NOT NULL,origin TEXT NOT NULL,started INTEGER NOT NULL);
+ CREATE TEMP TABLE IF NOT EXISTS staged_keys(handle TEXT PRIMARY KEY,provider TEXT NOT NULL,scope TEXT NOT NULL,cipher BLOB NOT NULL,expires INTEGER NOT NULL);
  CREATE TEMP TABLE IF NOT EXISTS live_images(hash TEXT PRIMARY KEY);
  CREATE TEMP TABLE IF NOT EXISTS live_changes(id INTEGER PRIMARY KEY);",
     )
@@ -134,6 +135,8 @@ pub fn data_info(app: tauri::AppHandle, store: State<Store>) -> Result<Value> {
 #[tauri::command]
 pub fn clear_key(store: State<Store>, id: String) -> Result<()> {
     let db = store.db()?;
+    db.execute("DELETE FROM staged_keys WHERE provider=?", [&id])
+        .map_err(|_| "storage")?;
     db.execute("UPDATE providers SET secret=x'' WHERE id=?", [&id])
         .map_err(|_| "storage")?;
     db.execute("DELETE FROM grants WHERE provider=?", [id])

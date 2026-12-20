@@ -82,6 +82,16 @@ pub(crate) async fn request(r: RequestBuilder, p: &Provider, k: &str) -> Result<
         .send()
         .await
         .map_err(|e| if e.is_timeout() { "timeout" } else { "network" })?;
+    if response.status().as_u16() == 429 {
+        if let Some(seconds) = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            return Err(format!("HTTP 429 {seconds}"));
+        }
+    }
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }

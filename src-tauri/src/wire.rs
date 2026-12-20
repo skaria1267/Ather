@@ -21,6 +21,7 @@ struct Stream {
     usage: Value,
     response: Option<Value>,
     events: u32,
+    types: BTreeMap<String, u32>,
     first: Option<u128>,
     last: Option<u128>,
     first_text: Option<u128>,
@@ -34,6 +35,39 @@ impl Stream {
     fn ingest(&mut self, v: Value, protocol: &str, ms: u128) -> Result<()> {
         self.events += 1;
         let kind = s(&v["type"]);
+        let label = if protocol == "chat" {
+            let delta = &v["choices"][0]["delta"];
+            if delta["tool_calls"].is_array() {
+                "tool_calls"
+            } else if delta["content"].is_string() {
+                "content"
+            } else if delta["reasoning_content"].is_string() {
+                "reasoning_content"
+            } else {
+                "other"
+            }
+        } else if matches!(
+            kind,
+            "content_block_start"
+                | "content_block_delta"
+                | "content_block_stop"
+                | "message_start"
+                | "message_delta"
+                | "message_stop"
+                | "response.output_text.delta"
+                | "response.reasoning_summary_text.delta"
+                | "response.function_call_arguments.delta"
+                | "response.output_item.added"
+                | "response.output_item.done"
+                | "response.completed"
+                | "response.incomplete"
+                | "error"
+        ) {
+            kind
+        } else {
+            "other"
+        };
+        *self.types.entry(label.to_owned()).or_default() += 1;
         let delta = &v["delta"];
         if !v["error"].is_null() || matches!(kind, "error" | "response.failed") {
             return Err("upstream".into());
@@ -168,7 +202,7 @@ impl Stream {
         Ok(())
     }
     fn preview(&self) -> Value {
-        json!({"text":self.text,"thought":self.thought,"hidden":self.hidden,"events":self.events,"thoughtMs":self.last.zip(self.first).map(|(l,f)|l-f),"latency":self.first_text})
+        json!({"text":self.text,"thought":self.thought,"hidden":self.hidden,"events":self.events,"eventTypes":self.types,"thoughtMs":self.last.zip(self.first).map(|(l,f)|l-f),"latency":self.first_text})
     }
     fn finish(mut self, p: &str) -> Result<Value> {
         if !self.done {
@@ -258,7 +292,19 @@ pub async fn receive(
         json!({"status":resp.status().as_u16(),"requestId":id,"protocol":p,"stream":streaming}),
     );
     if !streaming {
-        return bounded_json(resp).await;
+        let data = bounded_json(resp).await?;
+        let reason = [
+            &data["choices"][0]["finish_reason"],
+            &data["stop_reason"],
+            &data["status"],
+        ]
+        .into_iter()
+        .find_map(|x| x.as_str())
+        .filter(|s| s.len() < 48 && s.chars().all(|c| c.is_ascii_alphabetic() || c == '_'));
+        let _ = ch.send(
+            json!({"finish":reason,"latency":start.elapsed().as_millis(),"eventTypes":{"json":1}}),
+        );
+        return Ok(data);
     }
     let mut source = resp.bytes_stream();
     let mut a = Stream::default();
