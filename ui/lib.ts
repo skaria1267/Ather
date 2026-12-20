@@ -43,6 +43,9 @@ export type Message = {
   imageInfo?: string;
   cut?: number;
   outline?: string;
+  covered?: number[];
+  summaryUsage?: Record<string, number>;
+
   fileText?: boolean;
   logs?: import("./work").Log[];
   ask?: import("./work").Approval | null;
@@ -63,6 +66,7 @@ export type Message = {
   ms?: number;
 };
 export type Thread = {
+  partial?: Message;
   effort?: string;
   owned?: boolean;
   preset?: string;
@@ -308,6 +312,7 @@ export function branch(c: Thread, count: number): Thread {
   return {
     ...c,
     id: uuid(),
+    partial: undefined,
     pin: false,
     draftFile: false,
     archive: false,

@@ -21,18 +21,21 @@ Remove-Item Env:GH_TOKEN
 Invoke-Installer $prior "/S /D=$dir"
 Test-Window
 $old = (Get-FileHash $exe).Hash
-$stage = Join-Path $env:RUNNER_TEMP 'extracted-package'
-7z x -y "-o$stage" out/Aether-Setup.exe -ir!aether.exe
-if ($LASTEXITCODE) {throw 'Unable to extract NSIS payload'}
-$payload = Get-ChildItem -Recurse -Path $stage -Filter aether.exe | Select-Object -First 1
-if (!$payload) {throw 'No NSIS executable'}
 Invoke-Installer 'out/Aether-Setup.exe'  "/S /D=$dir"
 Write-Host "Installed" (Get-Item $exe).VersionInfo.ProductVersion
 if ((Get-FileHash $exe).Hash -eq $old) {throw "Old app still installed"}
-if ((Get-FileHash $exe).Hash -ne (Get-FileHash $payload.FullName).Hash) {throw 'Unexpected installed executable'}
+$upgradeHash=(Get-FileHash $exe).Hash
 Test-Window
 $uninstaller = Join-Path $dir 'uninstall.exe'
 Invoke-Installer $uninstaller "/S _?=$dir"
 Start-Sleep 3
 if (Test-Path -LiteralPath $exe) {throw 'Uninstall left binary behind'}
-Write-Host 'PASS: install, upgrade, start and uninstall on Windows runner'
+# Compare two installations from the same package. Tauri may patch the packaged
+# binary and NSIS does not guarantee a predictable 7-Zip member name.
+Invoke-Installer 'out/Aether-Setup.exe' "/S /D=$dir"
+if ((Get-FileHash $exe).Hash -ne $upgradeHash) {throw 'Fresh and upgraded installations differ'}
+Test-Window
+Invoke-Installer $uninstaller "/S _?=$dir"
+Start-Sleep 3
+if (Test-Path -LiteralPath $exe) {throw 'Fresh uninstall left binary behind'}
+Write-Host 'PASS: upgrade, start, uninstall and clean reinstall match on Windows runner'

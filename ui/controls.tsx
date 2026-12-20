@@ -428,6 +428,28 @@ export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
     if (outline.length + line.length + 1 > limit) break;
     outline = line + "\n" + outline;
   }
+  const covered = [...omitted];
+  const previous = actual
+    .slice()
+    .reverse()
+    .find(
+      (m) =>
+        m.role === "assistant" &&
+        m.provider === p?.id &&
+        m.covered?.length &&
+        m.covered.every((n, i) => covered[i] === n),
+    );
+  if (previous?.covered?.length) {
+    const delta = covered
+      .slice(previous.covered.length)
+      .map(
+        (n) =>
+          actual[n].role +
+          ": " +
+          actual[n].text.trim().replace(/\s+/g, " ").slice(0, 96),
+      );
+    outline = [previous.outline || "", ...delta].join("\n").slice(0, 3500);
+  }
   const kept = actual.filter((_, i) => !omitted.has(i));
   function build(note: string) {
     const history = kept.map((m) => ({
@@ -449,6 +471,7 @@ export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
     return history;
   }
   return {
+    covered,
     history: build(outline),
     build,
     cut: omitted.size,
@@ -462,12 +485,65 @@ export function trimHistory(c: Thread, messages: Message[], p?: Provider) {
 export type Review = {
   plan: ReturnType<typeof trimHistory>;
   destination: string;
-  done: (note: string | null) => void;
+  provider: string;
+  model: string;
+  done: (note: string | null, usage?: Record<string, number>) => void;
 };
 export function HistoryReview({ review, t }: { review: Review; t: T }) {
   const { plan, done, destination } = review;
   const ref = React.useRef<HTMLDialogElement>(null);
   const [note, edit] = useState(plan.outline);
+  const [source, changeSource] = useState(() =>
+    plan.removed
+      .filter(({ message: m }) => !m.fileText && !m.image)
+      .map(({ message: m }) => m.role + ": " + m.text)
+      .join("\n")
+      .slice(-32000),
+  );
+  const [job, setJob] = useState(""),
+    [warning, warn] = useState("");
+  const [usage, record] = useState<Record<string, number>>();
+  async function summarize() {
+    if (
+      job ||
+      !source.trim() ||
+      !confirm(
+        t(
+          "将下方可编辑文字发送给当前模型，可能计费。正文可能包含文件引用。",
+          "會將下方可編輯文字傳送給目前模型，可能收費。正文可能包含檔案引用。",
+          "Send the editable text below to the current model? It can quote files and may incur charges.",
+        ) +
+          "\n" +
+          destination,
+      )
+    )
+      return;
+    const id = crypto.randomUUID();
+    setJob(id);
+    warn("");
+    try {
+      const v = await invoke<{ text: string; usage?: Record<string, number> }>(
+        "history_summary",
+        { provider: review.provider, model: review.model, text: source, id },
+      );
+      edit(v.text);
+      record(v.usage || {});
+    } catch {
+      warn(
+        t(
+          "摘要未完成，保留原摘录",
+          "摘要未完成，保留原摘錄",
+          "Summary unavailable. Original excerpts kept.",
+        ),
+      );
+    } finally {
+      setJob("");
+    }
+  }
+  function cancel() {
+    if (job) void invoke("stop", { id: job }).catch(() => {});
+    done(null);
+  }
   const estimate =
     plan.remaining + (note.trim() ? Math.ceil(note.length / 2) + 20 : 0);
   useEffect(() => {
@@ -482,7 +558,7 @@ export function HistoryReview({ review, t }: { review: Review; t: T }) {
       aria-labelledby="reviewTitle"
       onCancel={(e) => {
         e.preventDefault();
-        done(null);
+        cancel();
       }}
     >
       <h3 id="reviewTitle">
@@ -514,11 +590,56 @@ export function HistoryReview({ review, t }: { review: Review; t: T }) {
               </div>
             ))}
           </details>
+          <details>
+            <summary>
+              {t(
+                "用当前模型生成摘要，可选",
+                "用目前模型產生摘要，可選",
+                "Summarize with current model (optional)",
+              )}
+            </summary>
+            <p>
+              {t(
+                "预览并编辑待发送文字，最多保留末尾 32000 字。排除图片、附件消息和工具日志。",
+                "預覽並編輯將傳送的文字，最多保留末尾 32000 字。排除圖片、附件訊息和工具記錄。",
+                "Review the last 32,000 characters. Image and attachment messages and tool logs are excluded.",
+              )}
+            </p>
+            <textarea
+              disabled={!!job}
+              rows={6}
+              maxLength={32000}
+              value={source}
+              onChange={(e) => changeSource(e.target.value)}
+            />
+            {job ? (
+              <button
+                onClick={() => invoke("stop", { id: job }).catch(() => {})}
+              >
+                {t("停止摘要", "停止摘要", "Stop summary")}
+              </button>
+            ) : (
+              <button disabled={!source.trim() || !!usage} onClick={summarize}>
+                {t(
+                  "生成摘要，可能计费",
+                  "產生摘要，可能收費",
+                  "Generate summary, may incur charges",
+                )}
+              </button>
+            )}
+            {warning && <p role="alert">{warning}</p>}
+            {usage && (
+              <small>
+                {t("摘要用量", "摘要用量", "Summary usage")}{" "}
+                {JSON.stringify(usage)}
+              </small>
+            )}
+          </details>
           <label>
             {t(
-              "本地摘录，可改写或清空。原文保留在本机。",
-              "本機摘錄，可改寫或清空。原文保留在本機。",
-              "Edit or clear local excerpts. Originals stay in history.",
+              "本轮摘要，可改写或清空。原文保留在本机。",
+              "本輪摘要，可改寫或清空。原文保留在本機。",
+              "Edit or clear this summary. Originals stay in history.",
             )}
             <textarea
               rows={6}
@@ -539,10 +660,14 @@ export function HistoryReview({ review, t }: { review: Review; t: T }) {
         </p>
       )}
       <div className="row">
-        <button autoFocus onClick={() => done(null)}>
+        <button autoFocus onClick={cancel}>
           {t("取消", "取消", "Cancel")}
         </button>
-        <button className="primary" onClick={() => done(note)}>
+        <button
+          className="primary"
+          disabled={!!job}
+          onClick={() => done(note, usage)}
+        >
           {t("确认发送", "確認傳送", "Send")}
         </button>
       </div>

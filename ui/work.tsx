@@ -193,6 +193,11 @@ export function ApprovalCard({
       "僅關聯現有檔案並傳送檔名、大小及雜湊，不傳送正文。",
       "Attach an existing file and share name, size and hash only.",
     ),
+    site_post: t(
+      "接管页面请求发送一次 POST。仅在你刚刚操作了此站点并确认提交时允许。登录内容不会显示或发给模型。",
+      "接管網頁要求傳送一次 POST。只在你剛操作此站並確認提交時允許。登入內容不會顯示或傳給模型。",
+      "The page requests one POST. Allow only if you initiated this submission. Sign-in fields are never shown or sent to the model.",
+    ),
     takeover: t(
       "浏览器已交给你。完成操作并离开敏感页面后，点继续以截图并预览回传内容。",
       "瀏覽器已交給你。完成操作並離開敏感頁面後，點繼續以截圖並預覽回傳內容。",
@@ -239,7 +244,7 @@ export function ApprovalCard({
       return;
     if (
       allow &&
-      ask.action === "submit" &&
+      ["submit", "site_post"].includes(ask.action) &&
       !confirm(
         t(
           "再次确认提交表单及所列文件到",
@@ -247,7 +252,7 @@ export function ApprovalCard({
           "Confirm this form and listed upload to",
         ) +
           "\n" +
-          (ask.detail as any).destination,
+          ((ask.detail as any).destination || (ask.detail as any).origin),
       )
     )
       return;
@@ -298,9 +303,9 @@ export function ApprovalCard({
               onChange={(e) => always(e.target.checked)}
             />
             {t(
-              "允许在独立站点配置中手动登录。接管期间该站可发送同源 POST 请求，包括页面脚本发起的请求。仅对可信网站启用。登录状态会保留，请在网站退出账号。",
-              "允許在獨立站點設定中手動登入。接管期間該站可傳送同源 POST 請求，包括網頁指令碼發起的請求。僅對可信網站啟用。登入狀態會保留，請在網站登出。",
-              "Use a separate per-site profile for manual sign-in. Same-origin POSTs including page scripts are allowed during handoff. Trusted sites only. Session persists until you sign out.",
+              "允许在独立站点配置中手动登录。接管期间该站可逐次申请发送同源 POST 请求，包括页面脚本发起的请求。仅对可信网站启用。登录状态会保留，请在网站退出账号。",
+              "允許在獨立站點設定中手動登入。接管期間該站可逐次申請傳送同源 POST 請求，包括網頁指令碼發起的請求。僅對可信網站啟用。登入狀態會保留，請在網站登出。",
+              "Use a separate per-site profile for manual sign-in. Same-origin POSTs including page scripts require individual confirmation during handoff. Trusted sites only. Session persists until you sign out.",
             )}
           </label>
         )}
@@ -337,7 +342,9 @@ export function ApprovalCard({
         <button
           disabled={busy}
           className={
-            ["command", "submit"].includes(ask.action) ? "red" : "primary"
+            ["command", "submit", "site_post"].includes(ask.action)
+              ? "red"
+              : "primary"
           }
           onClick={() => answer(true)}
         >

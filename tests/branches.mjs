@@ -75,7 +75,13 @@ try {
               ? [{ name: "01.csv", dir: false, size: 30 }]
               : "sales";
           case "recover":
-            return null;
+            return JSON.parse(localStorage.pending || "null");
+          case "history_summary":
+            window.summaryRequest = a;
+            return {
+              text: "Historical facts",
+              usage: { prompt_tokens: 200, completion_tokens: 8 },
+            };
           case "permissions":
             return [];
           case "journal":
@@ -270,6 +276,84 @@ try {
   await page.waitForTimeout(250);
   await page.reload();
   await page.getByText("outputs/Sales.xlsx", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const d = JSON.parse(localStorage.state),
+      c = d.threads.find((t) => t.id === d.current);
+    localStorage.pending = JSON.stringify({
+      run: "old-task",
+      provider: c.provider,
+      model: c.model,
+      known: true,
+      folder: c.folder,
+      files: [{ path: "outputs/Sales.xlsx", matches: true }],
+      pending: [],
+    });
+  });
+  await page.reload();
+  page.once("dialog", (d) => d.accept());
+  await btn("Resume file steps").click();
+  await btn("Deny").click();
+  const opts = await page.evaluate(() => window.agentPayload.options);
+  assert.equal(opts.previous_run, "old-task");
+  assert.equal(opts.resume_files, true);
+  assert.equal(opts.recovery, true);
+  await page.waitForTimeout(200);
+  await page.evaluate(() => {
+    delete localStorage.pending;
+    const ps = JSON.parse(localStorage.ps);
+    ps[0].extra.modelContext = { a: 180 };
+    localStorage.ps = JSON.stringify(ps);
+    const d = JSON.parse(localStorage.state),
+      c = d.threads.find((t) => t.id === d.current);
+    delete c.folder;
+    c.messages = [
+      { role: "user", text: "pin", pinned: true },
+      { role: "assistant", text: "protected" },
+      { role: "user", text: "attached".repeat(60), fileText: true },
+      { role: "assistant", text: "old answer" },
+      { role: "user", text: "later" },
+      { role: "assistant", text: "recent" },
+    ];
+    c.partial = { role: "assistant", text: "Saved partial" };
+    localStorage.state = JSON.stringify(d);
+  });
+  await page.reload();
+  await page.getByText("Saved partial", { exact: true }).waitFor();
+  await send("test context");
+  await page.locator(".historyReview").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(
+    await page.locator(".entry textarea").inputValue(),
+    "test context",
+  );
+  await btn("Send").click();
+  await page
+    .getByText("Summarize with current model (optional)", { exact: true })
+    .click();
+  page.once("dialog", (d) => d.accept());
+  await btn("Generate summary, may incur charges").click();
+  await page
+    .getByText(/Summary usage/)
+    .first()
+    .waitFor();
+  const summary = await page.evaluate(() => window.summaryRequest.text);
+  assert.equal(summary, "assistant: old answer");
+  await page.locator(".historyReview .primary").click();
+  await page.getByText("Result 1", { exact: true }).waitFor();
+  const submitted = await page.evaluate(() =>
+    window.calls.at(-1).map((m) => m.text),
+  );
+  assert.deepEqual(submitted.slice(0, 4), [
+    "pin",
+    "protected",
+    "later",
+    "recent",
+  ]);
+  assert.ok(submitted.at(-1).includes("Historical facts"));
+  assert.ok(!JSON.stringify(submitted).includes("attached"));
+  console.log(
+    "PASS: interrupted turn, file resume, pinned pairs, summary consent and attachment exclusion (mock IPC)",
+  );
   console.log(
     "PASS: approval approve/deny, prompt substitution, web disabled, artifact preview and persistence (mock IPC)",
   );

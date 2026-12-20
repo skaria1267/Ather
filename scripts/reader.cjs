@@ -86,15 +86,53 @@ async function run() {
   try {
     let handling = false;
     const manual = interactive && action === "takeover";
-    await context.route("**/*", (route) => {
-      const r = route.request();
+    let awaiting = false,
+      attempts = 0;
+    await context.route("**/*", async (route) => {
+      const r = route.request(),
+        to = new URL(r.url());
+      if (to.origin !== target.origin || to.username || to.password)
+        return route.abort();
+      if (["GET", "HEAD"].includes(r.method())) return route.continue();
+      // Only the destination origin and method leave the browser. Never inspect login data.
       if (
-        (!["GET", "HEAD"].includes(r.method()) &&
-          !(handling && manual && r.method() === "POST")) ||
-        new URL(r.url()).origin !== target.origin
+        !handling ||
+        !manual ||
+        r.method() !== "POST" ||
+        awaiting ||
+        ++attempts > 12 ||
+        r.redirectedFrom()
       )
         return route.abort();
-      return route.continue();
+      awaiting = true;
+      try {
+        const request = path.join(control, "post");
+        const response = path.join(control, "answer-" + attempts);
+        const temp = path.join(control, "new-post");
+        fs.writeFileSync(
+          temp,
+          JSON.stringify({
+            origin: target.origin,
+            method: "POST",
+            id: attempts,
+          }),
+          { flag: "wx" },
+        );
+        fs.renameSync(temp, request);
+        const deadline = Date.now() + 90000;
+        while (handling && Date.now() < deadline && !fs.existsSync(response)) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        if (
+          !handling ||
+          !fs.existsSync(response) ||
+          fs.readFileSync(response, "utf8") !== "allow"
+        )
+          return route.abort();
+        return route.continue();
+      } finally {
+        awaiting = false;
+      }
     });
     await context.routeWebSocket("**/*", (ws) => ws.close());
     const page = context.pages()[0] || (await context.newPage());

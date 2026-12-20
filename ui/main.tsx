@@ -329,6 +329,15 @@ function App() {
     invoke<{ state: Partial<Data>; providers: Provider[] }>("load")
       .then(({ state, providers: items }) => {
         const data = { ...initial, ...state };
+        for (const x of data.threads) {
+          if (x.partial) {
+            x.messages = [
+              ...x.messages,
+              { ...x.partial, error: "interrupted", ask: null },
+            ];
+            delete x.partial;
+          }
+        }
         providers(items);
         if (!data.threads.some((x) => x.id === data.current && !x.trash)) {
           const x = create(
@@ -650,13 +659,17 @@ function App() {
     )
       return;
     const plan = trimHistory(base, history, p);
+    let summaryUsage: Record<string, number> | undefined;
     if (plan.budget > 0 && plan.before > plan.budget) {
       sending.current = true;
       const note = await new Promise<string | null>((resolve) => {
         setReview({
           plan,
+          provider: p.id,
+          model: base.model,
           destination: p.name + " · " + base.model + " · " + p.base,
-          done: (value) => {
+          done: (value, usage) => {
+            summaryUsage = usage;
             setReview(undefined);
             resolve(value);
           },
@@ -719,6 +732,8 @@ function App() {
       protocol: p.protocol,
       cut: plan.cut,
       outline: plan.outline,
+      covered: plan.covered,
+      summaryUsage,
       imageInfo: plan.history
         .flatMap((m) =>
           [m.image, ...m.more_images]
@@ -735,7 +750,22 @@ function App() {
         .join(", "),
     };
     running({ id, thread: x.id, msg });
+    let savedAt = 0;
+    const partial = () => {
+      savedAt = Date.now();
+      patch(x.id, {
+        partial: {
+          ...msg,
+          ask: null,
+          liveOutput: undefined,
+          thought: undefined,
+        },
+      });
+    };
+    partial();
+    let accepting = true;
     channel.onmessage = (v) => {
+      if (!accepting) return;
       if (
         v.log?.kind === "artifact" &&
         base.panelOpen !== false &&
@@ -754,6 +784,7 @@ function App() {
         };
       else if (v.log) msg = { ...msg, logs: [...(msg.logs || []), v.log] };
       else msg = { ...msg, ...v };
+      if (v.log?.kind === "artifact" || Date.now() - savedAt > 1500) partial();
       running((old) => (old?.id === id ? { id, thread: x.id, msg } : old));
     };
     try {
@@ -786,7 +817,9 @@ function App() {
         status: status ? Number(status[1]) : msg.status,
       };
     } finally {
+      accepting = false;
       patch(x.id, {
+        partial: undefined,
         messages: [
           ...history,
           {
@@ -1387,6 +1420,12 @@ function App() {
                             · {m.cut}
                           </summary>
                           <pre>{m.outline}</pre>
+                          {m.summaryUsage && (
+                            <small>
+                              {t("摘要用量", "摘要用量", "Summary usage")}{" "}
+                              {JSON.stringify(m.summaryUsage)}
+                            </small>
+                          )}
                         </details>
                       )}
                       {user ? (

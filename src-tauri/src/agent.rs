@@ -132,6 +132,42 @@ impl Run<'_> {
             Err("denied".into())
         }
     }
+    async fn handoff(&mut self, control: &std::path::Path) -> Result<()> {
+        let post = control.join("post");
+        loop {
+            let ticket = format!("{}:{}", self.id, self.serial + 1);
+            tokio::select! {
+                result=self.ask("takeover",json!({"seconds":600}))=>{
+                    result?;
+                    std::fs::write(control.join("resume"),b"1").map_err(|_|"storage")?;
+                    return Ok(())
+                },
+                _=async{while !post.is_file(){tokio::time::sleep(std::time::Duration::from_millis(160)).await;}}=>{}
+            }
+            self.store
+                .pending
+                .lock()
+                .map_err(|_| "storage")?
+                .remove(&ticket);
+            let detail: Value =
+                serde_json::from_slice(&std::fs::read(&post).map_err(|_| "storage")?)
+                    .map_err(|_| "format")?;
+            std::fs::remove_file(&post).map_err(|_| "storage")?;
+            let n = detail["id"]
+                .as_u64()
+                .filter(|i| (1..=12).contains(i))
+                .ok_or("blocked")?;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(85),
+                self.ask("site_post", detail),
+            )
+            .await
+            .map_err(|_| "timeout")??;
+            let tmp = control.join("answer");
+            std::fs::write(&tmp, b"allow").map_err(|_| "storage")?;
+            std::fs::rename(tmp, control.join(format!("answer-{n}"))).map_err(|_| "storage")?;
+        }
+    }
     // Poll only this invocation's private control directory. A dropped future closes its Job.
     async fn bridge(
         &mut self,
@@ -158,11 +194,11 @@ impl Run<'_> {
                     } else {control.join("ready").is_file()};
                     if ready {
                         handled=true;
-                        let seconds=if office {300}else{600};
-                        tokio::time::timeout(std::time::Duration::from_secs(seconds),
-                          self.ask(if office {"office_wait"}else{"takeover"},json!({"seconds":seconds}))
-                        ).await.map_err(|_|"timeout")??;
-                        if !office {std::fs::write(control.join("resume"),b"1").map_err(|_|"storage")?;}
+                        if office {
+                            tokio::time::timeout(std::time::Duration::from_secs(300),self.ask("office_wait",json!({"seconds":300}))).await.map_err(|_|"timeout")??;
+                        }else{
+                            tokio::time::timeout(std::time::Duration::from_secs(600),self.handoff(control)).await.map_err(|_|"timeout")??;
+                        }
                     }
                 }
             }
