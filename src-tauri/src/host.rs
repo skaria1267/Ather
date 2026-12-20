@@ -27,7 +27,13 @@ fn browser() -> Option<PathBuf> {
         .ok()?
         .parent()
         .map(|p| p.join("Aether-Browser").join("node.exe"))
-        .filter(|x| x.is_file())
+        .filter(|x| {
+            x.is_file()
+                && x.with_file_name("reader.cjs").is_file()
+                && x.with_file_name("node_modules")
+                    .join("playwright-core/package.json")
+                    .is_file()
+        })
 }
 #[tauri::command]
 pub fn scan_apps() -> Value {
@@ -201,7 +207,7 @@ pub async fn live_shell(
     stream_child(dir, cmd, command.to_owned(), timeout.clamp(1, 120), live).await
 }
 pub async fn browse(
-    dir: &Path,
+    dir: Option<&Path>,
     url: &str,
     channel: &str,
     wait: u64,
@@ -211,7 +217,9 @@ pub async fn browse(
     manual: &str,
     interaction: Option<(&Path, bool)>,
 ) -> Result<Value> {
-    if (action == "submit") != submission.is_some() {
+    if (action == "submit") != submission.is_some()
+        || (dir.is_none() && matches!(action, "download" | "submit"))
+    {
         return Err("blocked".into());
     }
     let u = super::web::valid(url)?;
@@ -260,7 +268,7 @@ pub async fn browse(
     if result["exit"] != 0 {
         return Err("browser".into());
     }
-    if result["exit"] == 0 {
+    if let Some(dir) = dir {
         let bytes = std::fs::read(shot).map_err(|_| "missing")?;
         result["file"] = files::write(dir, "browser.png", &bytes, "hash")?;
         if action == "download" {

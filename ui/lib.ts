@@ -270,6 +270,36 @@ export const errorText = (e: string, n: number) => {
       "Run without elevation",
     ],
     denied: ["已拒绝，任务停止", "已拒絕，工作停止", "Denied. Task stopped."],
+    web_network: [
+      "网址解析到了非公网地址，已停止。请检查 DNS 或代理的虚拟 IP 设置。",
+      "網址解析至非公網位址，已停止。請檢查 DNS 或代理的虛擬 IP 設定。",
+      "Non-public DNS answer blocked. Check DNS or proxy virtual IP settings.",
+    ],
+    web_redirect: [
+      "网站重定向到其他来源或受限地址，已停止。请确认最终的 HTTPS 网址。",
+      "網站重新導向其他來源或受限位址，已停止。請確認最終的 HTTPS 網址。",
+      "Redirect blocked. Check the destination HTTPS URL.",
+    ],
+    web_domain: [
+      "目标网站超出联网设置允许的域名范围。",
+      "目標網站超出連網設定允許的網域範圍。",
+      "Site is outside the allowed domains.",
+    ],
+    web_url: [
+      "网页地址受限，请使用标准端口的公开 HTTPS 网址。",
+      "網頁位址受限，請使用標準連接埠的公開 HTTPS 網址。",
+      "Use a public HTTPS URL on the standard port.",
+    ],
+    browser_config: [
+      "请先选择浏览器。工作区只读模式不支持浏览器。",
+      "請先選擇瀏覽器。工作區唯讀模式不支援瀏覽器。",
+      "Choose a browser first. Read-only workspaces do not offer browser control.",
+    ],
+    browser_missing: [
+      "缺少浏览器组件。请完整解压便携包，保留 EXE 旁的 Aether-Browser 文件夹。",
+      "缺少瀏覽器元件。請完整解壓便攜包，保留 EXE 旁的 Aether-Browser 資料夾。",
+      "Extract the full portable ZIP with the Aether-Browser folder beside the EXE.",
+    ],
     blocked: ["权限或路径受限", "權限或路徑受限", "Permission or path blocked"],
     conflict: [
       "文件已变化或同名，请重新确认",

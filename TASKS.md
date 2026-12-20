@@ -2,6 +2,11 @@
 
 ## 2026-12-20 开发分支
 
+### rc.3 滚动、思考与指定浏览器
+
+修改 ui 的聊天、样式、诊断及工具选项，Rust 的 reasoning、wire、network、agent、config、host、web、resume 和 main，以及 branches 测试、Windows 工作流、版本与文档。旧版在 Chromium 模拟重放时上滑 50 px 被新输出拉回，缩小窗口后距底部 250 px。新版本在云端工作区执行 npm test、CHROME_BIN 指向测试 Chromium 的 node tests/branches.mjs 均通过，包括长回复、调整窗口、上滑暂停、回到底部、重载、可见摘要、仅用 Edge 的模拟请求。Windows 构建另行执行 Rust、离线浏览器与包内文件检查。真实中转、Windows 缩放及目标网站仍需手动验收。
+
+
 [发布记录](https://github.com/skaria1267/Ather/releases) · [Windows 构建](https://github.com/skaria1267/Ather/actions/workflows/windows.yml)。请使用 1.0.0-rc.2 或更高版本体验手动压缩。以下区分代码进度、自动检查和仍待实机验收的能力。
 
 | 阶段 | 已写入源码 | 仍需完成或确认 |

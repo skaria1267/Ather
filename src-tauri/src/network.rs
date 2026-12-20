@@ -259,7 +259,11 @@ impl Reply {
                         if let Some(m) = n.as_object() {
                             for (a, y) in m {
                                 if y.is_number() {
-                                    self.usage[a] = y.clone()
+                                    self.usage[if a == "thinking_tokens" {
+                                        "reasoning_tokens"
+                                    } else {
+                                        a.as_str()
+                                    }] = y.clone()
                                 }
                             }
                         }
@@ -273,10 +277,10 @@ impl Reply {
             } else {
                 &c["message"]
             };
-            self.text += s(&m["content"]);
-            self.thought += m["reasoning_content"]
-                .as_str()
-                .unwrap_or(s(&m["reasoning"]));
+            let (text, thought, hidden) = super::reasoning::chat(m);
+            self.text += &text;
+            self.thought += &thought;
+            self.hidden |= hidden;
             if m["tool_calls"].as_array().is_some_and(|a| !a.is_empty()) {
                 return Err("tool".into());
             }
@@ -320,7 +324,11 @@ impl Reply {
         {
             match s(&block["type"]) {
                 "text" => self.text += s(&block["text"]),
-                "thinking" => self.thought += s(&block["thinking"]),
+                "thinking" => {
+                    self.thought += s(&block["thinking"]);
+                    self.hidden |=
+                        s(&block["thinking"]).is_empty() && block["signature"].is_string();
+                }
                 "redacted_thinking" => self.hidden = true,
                 "tool_use" => return Err("tool".into()),
                 _ => {}
@@ -332,15 +340,19 @@ impl Reply {
         let mut answer = String::new();
         let mut summary = String::new();
         for o in v["output"].as_array().into_iter().flatten() {
+            let (public, hidden) = super::reasoning::response(o);
+            summary += &public;
+            self.hidden |= hidden;
+            if o["type"] == "reasoning" {
+                continue;
+            }
             for b in o["content"].as_array().into_iter().flatten() {
+                if b["type"] == "reasoning_text" {
+                    summary += s(&b["text"]);
+                    continue;
+                }
                 answer += s(&b["text"]);
                 answer += s(&b["refusal"])
-            }
-            for b in o["summary"].as_array().into_iter().flatten() {
-                summary += s(&b["text"])
-            }
-            if o["encrypted_content"].is_string() {
-                self.hidden = true
             }
         }
         if self.text.is_empty() {
@@ -367,11 +379,12 @@ pub async fn send(
     let b = payload(&p, model, history, prompt, p.stream && !plain)?;
     let start = std::time::Instant::now();
     let resp = request(super::config::http(&p, 300)?.post(target).json(&b), &p, &k).await?;
-    let v = super::wire::receive(resp, &p.protocol, p.stream && !plain, &channel, start).await?;
+    let previous = super::reasoning::History::default();
+    let (v, visible) =
+        super::wire::receive(resp, &p, p.stream && !plain, &channel, start, &previous).await?;
     let mut a = Reply::default();
     let result = a.accept(&v);
-    let mut snap = a.snapshot();
-    super::config::parse_think(&mut snap, p.extra["tags"] != false);
+    let mut snap = previous.display(a.snapshot(), p.extra["tags"] != false, &visible);
     if p.stream && !plain {
         snap.as_object_mut().unwrap().remove("events");
     }
@@ -399,6 +412,39 @@ mod tests {
             cache: String::new(),
             extra: Value::Null,
         }
+    }
+    #[test]
+    fn reasoning_options_and_responses() {
+        let mut p = provider("https://example.org");
+        p.extra = json!({});
+        super::super::config::effort(&mut p, "m", "").unwrap();
+        assert!(p.extra["body"].is_null());
+        p.protocol = "claude".into();
+        super::super::config::effort(&mut p, "m", "adaptive").unwrap();
+        let mut body = json!({});
+        super::super::config::apply(&p, &mut body).unwrap();
+        assert_eq!(
+            body["thinking"],
+            json!({"type":"adaptive","display":"summarized"})
+        );
+        p.protocol = "responses".into();
+        p.extra = json!({});
+        super::super::config::effort(&mut p, "m", "medium").unwrap();
+        let mut body = json!({});
+        super::super::config::apply(&p, &mut body).unwrap();
+        assert_eq!(
+            body["reasoning"],
+            json!({"effort":"medium","summary":"auto"})
+        );
+        let mut a = Reply::default();
+        a.accept(&json!({"output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"shown"}],"encrypted_content":"private"},{"type":"message","content":[{"text":"answer"}]}]})).unwrap();
+        assert_eq!(a.text, "answer");
+        assert_eq!(a.thought, "shown");
+        assert!(a.hidden);
+        let mut b = Reply::default();
+        b.accept(&json!({"content":[{"type":"thinking","thinking":"","signature":"private"}],"usage":{"output_tokens_details":{"thinking_tokens":3}}})).unwrap();
+        assert!(b.hidden && b.thought.is_empty());
+        assert_eq!(b.usage["reasoning_tokens"], 3);
     }
     #[test]
     fn urls() {

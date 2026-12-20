@@ -399,6 +399,138 @@ try {
   console.log(
     "PASS: wizard, three languages, middle reroll, both branch types, generate with draft, edit, original, rename, stop, reload, narrow view (mock IPC)",
   );
+  await page.setViewportSize({ width: 1200, height: 760 });
+  await page.evaluate(() => {
+    const d = JSON.parse(localStorage.state);
+    const c = d.threads.find((x) => x.id === d.current);
+    d.prefs = { ...d.prefs, browser: "msedge", naming: false };
+    Object.assign(c, {
+      folder: "",
+      mode: "auto",
+      rules: "",
+      search: "",
+      panelOpen: false,
+      compression: undefined,
+      messages: [],
+      draft: "",
+    });
+    localStorage.state = JSON.stringify(d);
+  });
+  await page.reload();
+  await page.getByLabel("Reasoning effort").selectOption("medium");
+  await page.evaluate(() => {
+    const ipc = window.__TAURI_INTERNALS__,
+      orig = ipc.invoke;
+    ipc.invoke = async (cmd, a) => {
+      if (cmd === "scan_apps") return { Playwright: "test" };
+      if (cmd !== "chat") return orig(cmd, a);
+      window.payload = { opts: a.options, prompt: a.prompt };
+      window.feed = a.channel;
+      return new Promise((resolve) => (window.finish = resolve));
+    };
+  });
+  const atBottom = () =>
+    page.waitForFunction(() => {
+      const el = document.querySelector(".messages");
+      return (
+        el.scrollHeight > el.clientHeight &&
+        el.scrollHeight - el.clientHeight - el.scrollTop <= 2 &&
+        !document.querySelector(".jump")
+      );
+    });
+  for (let i = 0; i < 3; i++) {
+    await send("turn " + i);
+    await page.waitForFunction(() => !!window.finish);
+    await page.evaluate((i) => {
+      window.finish({
+        thought: i === 0 ? "visible summary" : "",
+        usage: { reasoning_tokens: 3 },
+        text: ("### News\n\n" + "- **News** item\n".repeat(12) + "\n").repeat(
+          3,
+        ),
+      });
+      window.finish = null;
+    }, i);
+    await btn("Send").waitFor();
+    await atBottom();
+  }
+  assert.equal(await page.evaluate(() => window.payload.opts.effort), "medium");
+  const feed = page.locator(".messages");
+  assert.equal(await feed.locator("article").count(), 6);
+  await page.mouse.move(700, 300);
+  await page.mouse.wheel(0, -30000);
+  await page.waitForFunction(
+    () => document.querySelector(".messages").scrollTop === 0,
+  );
+  await page.locator(".reasoning summary").first().click();
+  assert.equal(
+    await page.locator(".reasoning pre").first().innerText(),
+    "visible summary",
+  );
+  assert.equal(
+    await page.getByText(/No readable reasoning returned/).count(),
+    2,
+  );
+  await btn("Jump to latest").click();
+  await atBottom();
+  await page.setViewportSize({ width: 980, height: 520 });
+  await atBottom();
+  page.once("dialog", (d) => d.accept());
+  await page.getByLabel("Web", { exact: true }).selectOption("browser");
+  await send("stream");
+  await page.waitForFunction(() => !!window.finish);
+  const req = await page.evaluate(() => window.payload);
+  assert.equal(req.opts.search, "browser");
+  assert.equal(req.opts.browser, "msedge");
+  assert.match(req.prompt, /Edge/);
+  const emit = (n) =>
+    page.evaluate(
+      (n) =>
+        window.feed.onmessage({
+          thought: "public",
+          text: "long paragraph\n\n".repeat(n),
+        }),
+      n,
+    );
+  await emit(30);
+  await atBottom();
+  await page.mouse.move(620, 230);
+  await page.mouse.wheel(0, -50);
+  await btn("Jump to latest").waitFor();
+  const held = await feed.evaluate((el) => el.scrollTop);
+  await emit(44);
+  await page.waitForFunction(
+    () =>
+      document.querySelector("article:last-child .markdown").textContent
+        .length > 600,
+  );
+  assert.equal(await feed.evaluate((el) => el.scrollTop), held);
+  await page.mouse.wheel(0, -30000);
+  await page.waitForFunction(
+    () => document.querySelector(".messages").scrollTop === 0,
+  );
+  await emit(60);
+  await btn("Jump to latest").click();
+  await atBottom();
+  await page.evaluate(() =>
+    window.finish({ thought: "public", text: "Final answer" }),
+  );
+  await page.getByText("Final answer", { exact: true }).waitFor();
+  await atBottom();
+  await page.reload();
+  await page.getByText("Final answer", { exact: true }).waitFor();
+  await atBottom();
+  assert.equal(await feed.locator("article").count(), 8);
+  await feed.focus();
+  await page.keyboard.press("Home");
+  await page.waitForFunction(
+    () => document.querySelector(".messages").scrollTop === 0,
+  );
+  await page.keyboard.press("End");
+  await atBottom();
+  console.log(
+    "PASS: long history, resize, scroll during streaming, keyboard, jump, restart, reasoning, browser-only chat (mock IPC)",
+  );
 } finally {
   await browser.close();
   server.close();

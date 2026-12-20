@@ -41,7 +41,15 @@ impl Stream {
                 "tool_calls"
             } else if delta["content"].is_string() {
                 "content"
-            } else if delta["reasoning_content"].is_string() {
+            } else if [
+                "reasoning_content",
+                "reasoning",
+                "thinking",
+                "reasoning_details",
+            ]
+            .iter()
+            .any(|k| !delta[*k].is_null())
+            {
                 "reasoning_content"
             } else {
                 "other"
@@ -91,10 +99,10 @@ impl Stream {
             "chat" => {
                 let c = &v["choices"][0];
                 let d = &c["delta"];
-                self.text += s(&d["content"]);
-                self.thought += d["reasoning_content"]
-                    .as_str()
-                    .unwrap_or(s(&d["reasoning"]));
+                let (text, thought, hidden) = super::reasoning::chat(d);
+                self.text += &text;
+                self.thought += &thought;
+                self.hidden |= hidden;
                 if let Some(f) = c["finish_reason"].as_str() {
                     if !f.is_empty() {
                         self.reason = f.into();
@@ -127,8 +135,12 @@ impl Stream {
             "claude" => match kind {
                 "content_block_start" => {
                     let b = &v["content_block"];
-                    self.text += s(&b["text"]);
-                    self.thought += s(&b["thinking"]);
+                    if b["type"] == "text" {
+                        self.text += s(&b["text"]);
+                    }
+                    if b["type"] == "thinking" {
+                        self.thought += s(&b["thinking"]);
+                    }
                     self.hidden |= b["type"] == "redacted_thinking";
                     self.blocks.insert(index, b.clone());
                 }
@@ -169,6 +181,11 @@ impl Stream {
                     self.blocks.insert(index, v["item"].clone());
                 }
                 "response.output_item.done" => {
+                    let (summary, hidden) = super::reasoning::response(&v["item"]);
+                    self.hidden |= hidden;
+                    if self.thought.is_empty() {
+                        self.thought = summary;
+                    }
                     self.blocks.insert(index, v["item"].clone());
                     self.args.remove(&index);
                 }
@@ -179,7 +196,14 @@ impl Stream {
                     self.args.insert(index, s(&v["arguments"]).into());
                 }
                 "response.output_text.delta" | "response.refusal.delta" => self.text += s(delta),
-                "response.reasoning_summary_text.delta" => self.thought += s(delta),
+                "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                    self.thought += s(delta)
+                }
+                "response.reasoning_summary_text.done" | "response.reasoning_text.done"
+                    if self.thought.is_empty() =>
+                {
+                    self.thought += s(&v["text"])
+                }
                 "response.completed" => {
                     self.done = true;
                     self.response = Some(v["response"].clone())
@@ -269,11 +293,14 @@ impl Stream {
 
 pub async fn receive(
     resp: reqwest::Response,
-    p: &str,
+    provider: &super::Provider,
     stream: bool,
     ch: &Channel<Value>,
     start: Instant,
-) -> Result<Value> {
+    previous: &super::reasoning::History,
+) -> Result<(Value, Value)> {
+    let p = provider.protocol.as_str();
+    let tags = provider.extra["tags"] != false;
     let mime = resp
         .headers()
         .get("content-type")
@@ -304,7 +331,7 @@ pub async fn receive(
         let _ = ch.send(
             json!({"finish":reason,"latency":start.elapsed().as_millis(),"eventTypes":{"json":1}}),
         );
-        return Ok(data);
+        return Ok((data, Value::Null));
     }
     let mut source = resp.bytes_stream();
     let mut a = Stream::default();
@@ -341,7 +368,7 @@ pub async fn receive(
                     start.elapsed().as_millis(),
                 )?;
                 if a.events == 1 || tick.elapsed().as_millis() > 55 {
-                    let _ = ch.send(a.preview());
+                    let _ = ch.send(previous.display(a.preview(), tags, &Value::Null));
                     tick = Instant::now()
                 }
                 if a.done && p != "chat" {
@@ -353,7 +380,7 @@ pub async fn receive(
         Ok(())
     }
     .await;
-    let _ = ch.send(a.preview());
+    let _ = ch.send(previous.display(a.preview(), tags, &Value::Null));
     read?;
     let reason = if a.reason.is_empty() && a.done {
         "completed"
@@ -361,7 +388,9 @@ pub async fn receive(
         &a.reason
     };
     let _ = ch.send(json!({"finish":reason}));
-    a.finish(p)
+    let mut visible = a.preview();
+    super::config::parse_think(&mut visible, tags);
+    Ok((a.finish(p)?, visible))
 }
 #[test]
 fn interleaved() {

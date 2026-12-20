@@ -8,6 +8,7 @@ mod files;
 mod host;
 mod network;
 mod preview;
+mod reasoning;
 mod resume;
 mod secret;
 mod storage;
@@ -324,7 +325,17 @@ async fn chat(
         let safe_exit = !recovering
             && matches!(
                 result.as_ref().err().map(String::as_str),
-                Some("denied" | "stopped" | "blocked")
+                Some(
+                    "denied"
+                        | "stopped"
+                        | "blocked"
+                        | "web_url"
+                        | "web_domain"
+                        | "web_network"
+                        | "web_redirect"
+                        | "browser_config"
+                        | "browser_missing"
+                )
             )
             && resume::pending(&tx, &thread, &checkpoint)?.is_empty()
             && !tx

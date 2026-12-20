@@ -118,10 +118,12 @@ pub fn apply(p: &Provider, body: &mut Value) -> Result<()> {
     Ok(())
 }
 pub fn effort(p: &mut Provider, model: &str, choice: &str) -> Result<()> {
-    if choice.is_empty() || p.extra["caps"][model]["thinking"] != "yes" {
+    if choice.is_empty() || p.extra["caps"][model]["thinking"] == "no" {
         return Ok(());
     }
-    if !matches!(choice, "off" | "low" | "medium" | "high") {
+    if !(matches!(choice, "off" | "low" | "medium" | "high")
+        || (p.protocol == "claude" && choice == "adaptive"))
+    {
         return Err("config".into());
     }
     let mut body = object(&p.extra["body"])?;
@@ -134,12 +136,14 @@ pub fn effort(p: &mut Provider, model: &str, choice: &str) -> Result<()> {
                 "high" => 8192,
                 _ => 0,
             };
-            body["thinking"] = if budget == 0 {
+            body["thinking"] = if choice == "adaptive" {
+                json!({"type":"adaptive","display":"summarized"})
+            } else if budget == 0 {
                 json!({"type":"disabled"})
             } else {
                 json!({"type":"enabled","budget_tokens":budget})
             };
-            if budget > 0 {
+            if budget > 0 || choice == "adaptive" {
                 let max = body["max_tokens"].as_i64().unwrap_or(4096);
                 body["max_tokens"] = json!(max.max(budget + 2048));
                 for k in ["temperature", "top_p", "top_k"] {
@@ -150,6 +154,9 @@ pub fn effort(p: &mut Provider, model: &str, choice: &str) -> Result<()> {
         "responses" => {
             if !body["reasoning"].is_object() {
                 body["reasoning"] = json!({})
+            }
+            if choice != "off" && body["reasoning"]["summary"].is_null() {
+                body["reasoning"]["summary"] = json!("auto")
             }
             body["reasoning"]["effort"] = json!(value)
         }
@@ -162,15 +169,30 @@ pub fn parse_think(v: &mut Value, parse: bool) {
     if !parse {
         return;
     }
-    let raw = s(&v["text"]).trim_start();
-    let Some(rest) = raw.strip_prefix("<think>") else {
-        return;
-    };
-    let (thought, body) = rest.split_once("</think>").unwrap_or((rest, ""));
-    let thought = format!("{}{}", s(&v["thought"]), thought.trim());
-    let body = body.trim_start().to_owned();
-    v["thought"] = json!(thought);
-    v["text"] = json!(body);
+    let mut raw = s(&v["text"]).trim_start();
+    let mut parts = vec![s(&v["thought"])];
+    loop {
+        let (rest, end) = if let Some(rest) = raw.strip_prefix("<think>") {
+            (rest, "</think>")
+        } else if let Some(rest) = raw.strip_prefix("<thinking>") {
+            (rest, "</thinking>")
+        } else {
+            break;
+        };
+        let (thought, body) = rest.split_once(end).unwrap_or((rest, ""));
+        parts.push(thought.trim());
+        raw = body.trim_start();
+    }
+    if parts.len() > 1 {
+        let body = raw.to_owned();
+        let thought = parts
+            .into_iter()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        v["thought"] = json!(thought);
+        v["text"] = json!(body);
+    }
 }
 pub fn redact(value: &mut Value) {
     match value {

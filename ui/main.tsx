@@ -75,6 +75,18 @@ const md = (s: string) =>
     ],
     ALLOWED_ATTR: [],
   });
+function Answer({
+  text,
+  t,
+  fail,
+}: {
+  text: string;
+  t: ReturnType<typeof L>;
+  fail: (e: unknown) => void;
+}) {
+  const html = React.useMemo(() => md(text), [text]);
+  return <CodeCopy html={html} t={t} fail={fail} />;
+}
 type Layer =
   | "welcome"
   | "settings"
@@ -187,6 +199,10 @@ function App() {
       });
     add(x);
     if (folder) panel(window.innerWidth >= 960);
+  }
+  function localApps() {
+    section("apps");
+    show("settings");
   }
   function settingsPage() {
     section("providers");
@@ -320,6 +336,7 @@ function App() {
   useEffect(() => {
     if (jump < 0 || layer) return;
     const node = list.current?.querySelectorAll("article")[jump];
+    if (node) follow.current = false;
     node?.scrollIntoView({ block: "center" });
     node?.classList.add("matched");
     setTimeout(() => node?.classList.remove("matched"), 2500);
@@ -363,10 +380,34 @@ function App() {
       .then(() => invoke<void>("save", { data: d }))
       .catch(fail);
   }, [loaded, d]);
-  useEffect(() => {
-    if (follow.current && list.current)
-      list.current.scrollTop = list.current.scrollHeight;
-  }, [run, c?.messages, c?.id]);
+  function latestMessage() {
+    follow.current = true;
+    const el = list.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    moreBelow(false);
+  }
+  function atEnd(el: HTMLDivElement) {
+    // WebView2 can report fractional scroll offsets at non-integer DPI.
+    return el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+  }
+  React.useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    latestMessage();
+    const observer = new ResizeObserver(() => {
+      if (follow.current) latestMessage();
+      else {
+        follow.current = atEnd(el);
+        moreBelow(!follow.current);
+      }
+    });
+    observer.observe(el);
+    observer.observe(el.querySelector(".column")!);
+    return () => observer.disconnect();
+  }, [c?.id, loaded, layer === "welcome"]);
+  React.useLayoutEffect(() => {
+    if (follow.current) latestMessage();
+  }, [c?.messages, run?.thread === c?.id ? run : null]);
   const lastEscape = useRef(0);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -696,6 +737,27 @@ function App() {
       }
       if (sending.current) return;
     }
+    if (!recovery && base.search === "browser") {
+      if (!d.prefs?.browser) {
+        localApps();
+        return;
+      }
+      if (base.mode === "read") {
+        fail("browser_config");
+        return;
+      }
+      try {
+        const apps = await invoke<{ Playwright?: string }>("scan_apps");
+        if (!apps.Playwright) {
+          fail("browser_missing");
+          return;
+        }
+      } catch (e) {
+        fail(e);
+        return;
+      }
+      if (sending.current) return;
+    }
     if (!recovery && base.search === "native" && p.protocol === "chat") {
       toast(
         t(
@@ -825,7 +887,6 @@ function App() {
           ...msg,
           ask: null,
           liveOutput: undefined,
-          thought: undefined,
         },
       });
     };
@@ -1160,6 +1221,12 @@ function App() {
   const chooseModel = t("选择模型", "選擇模型", "Select model"),
     regenerate = t("重新生成", "重新產生", "Regenerate"),
     newBranch = t("从这里新建分支", "從這裡新增分支", "Branch from here");
+  const browserName =
+    d.prefs?.browser === "msedge"
+      ? "Edge"
+      : d.prefs?.browser === "chrome"
+        ? "Chrome"
+        : "";
   const language = <Language lang={lang} change={setLanguage} />;
   const close = () => {
     show(ps.length ? "" : "welcome");
@@ -1358,343 +1425,419 @@ function App() {
                 togglePanel,
               )}
             </header>
-            <div
-              className="messages"
-              ref={list}
-              aria-busy={currentRun}
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                follow.current =
-                  el.scrollHeight - el.scrollTop - el.clientHeight < 72;
-                moreBelow(!follow.current);
-              }}
-            >
-              {!messages.length && (
-                <div className="empty">
-                  <Icon name="logo" size={34} />
-                  <h2>
-                    {t(
-                      "有什么可以帮你？",
-                      "有什麼可以幫你？",
-                      "How can I help?",
-                    )}
-                  </h2>
-                  {c.folder && <small>{c.folder}</small>}
-                  {!p && (
-                    <button className="link" onClick={() => wizard()}>
-                      {connect}
-                    </button>
-                  )}
-                </div>
-              )}
-              <div className="column">
-                <Recovery
-                  key={c.id}
-                  c={c}
-                  busy={!!run}
-                  fail={fail}
-                  t={t}
-                  resume={(text, run, files) =>
-                    send(
-                      c,
-                      [...c.messages, { role: "user", text }],
-                      false,
-                      false,
-                      true,
-                      { run, files },
-                    )
-                  }
-                />
-                {messages.map((m, i) => {
-                  const user = m.role === "user",
-                    live = currentRun && i === messages.length - 1;
-                  return (
-                    <article
-                      key={c.id + "-" + i}
-                      className={user ? "user" : "assistant"}
-                    >
-                      {m.switchNote && (
-                        <div className="switchNote">{m.switchNote}</div>
-                      )}
-                      {m.moreImages?.length ? (
-                        <div className="gallery">
-                          {[m.image, ...m.moreImages].map((src, j) => (
-                            <img key={j} src={src} alt={String(j + 1)} />
-                          ))}
-                        </div>
-                      ) : (
-                        m.image && (
-                          <img
-                            src={m.image}
-                            alt={t("附件", "附件", "Attachment")}
-                          />
-                        )
-                      )}
-                      {(m.thought || m.hidden) && (
-                        <details
-                          open={d.appearance?.thinking === "open" || undefined}
-                        >
-                          <summary>
-                            <Icon name="Lightbulb" />
-                            {t(
-                              "服务端返回的思考内容",
-                              "服務端提供的思考內容",
-                              "Provider reasoning or summary",
-                            )}{" "}
-                            {live &&
-                              !m.text &&
-                              d.appearance?.thinking !== "hidden" && (
-                                <small className="peek">
-                                  {m.thought
-                                    ?.trim()
-                                    .split("\n")
-                                    .pop()
-                                    ?.slice(-90)}
-                                </small>
-                              )}
-                            {m.thoughtMs != null
-                              ? Math.round(m.thoughtMs / 100) / 10 + " s"
-                              : ""}{" "}
-                            {m.usage?.reasoning_tokens != null
-                              ? m.usage.reasoning_tokens + " tokens"
-                              : ""}
-                          </summary>
-                          {m.thought && (
-                            <button
-                              onClick={() =>
-                                navigator.clipboard
-                                  .writeText(m.thought!)
-                                  .catch(fail)
-                              }
-                            >
-                              <Icon name="Copy" />
-                              {t(
-                                "复制思考内容",
-                                "複製思考內容",
-                                "Copy reasoning",
-                              )}
-                            </button>
-                          )}
-                          <pre>
-                            {m.thought}
-                            {m.hidden
-                              ? t(
-                                  "部分内容已隐藏",
-                                  "部分內容已隱藏",
-                                  "Some content is hidden",
-                                )
-                              : ""}
-                          </pre>
-                        </details>
-                      )}
-                      {!!m.cut && (
-                        <details>
-                          <summary>
-                            {t("上下文摘录", "上下文摘錄", "Context excerpts")}{" "}
-                            · {m.cut}
-                          </summary>
-                          <pre>{m.outline}</pre>
-                          {m.summaryUsage && (
-                            <small>
-                              {t("摘要用量", "摘要用量", "Summary usage")}{" "}
-                              {JSON.stringify(m.summaryUsage)}
-                            </small>
-                          )}
-                        </details>
-                      )}
-                      {user ? (
-                        <div className="bubble">{m.text}</div>
-                      ) : (
-                        <CodeCopy html={md(m.text)} t={t} fail={fail} />
-                      )}
-                      {!!m.logs?.length && (
-                        <Trail logs={m.logs} t={t} fail={fail} />
-                      )}
-                      {live && m.liveOutput && (
-                        <details className="jobcard" open>
-                          <summary>
-                            PowerShell ·{" "}
-                            {t("实时输出", "即時輸出", "Live output")}
-                          </summary>
-                          <pre>{m.liveOutput.stdout}</pre>
-                          {m.liveOutput.stderr && (
-                            <pre className="danger">{m.liveOutput.stderr}</pre>
-                          )}
-                        </details>
-                      )}
-                      {live && m.ask && (
-                        <ApprovalCard
-                          key={m.ask.ticket}
-                          ask={m.ask}
-                          t={t}
-                          fail={fail}
-                        />
-                      )}
-                      {live && !m.text && !m.ask && (
-                        <span className="busy">
-                          {t("等待回复…", "等候回覆…", "Waiting for a reply…")}
-                        </span>
-                      )}
-                      {m.error && (
-                        <div className="diagnostic" role="alert">
-                          <Icon name="AlertTriangle" />
-                          {errorText(m.error, lang)}
-                          {m.retryAt && <RateDelay until={m.retryAt} t={t} />}
-                          {m.error === "empty" && m.thought && (
-                            <small>
-                              {t(
-                                "只收到思考内容，未收到正文",
-                                "只收到思考內容，未收到正文",
-                                "Reasoning only, without message text",
-                              )}
-                            </small>
-                          )}
-                          {m.status === 401 && (
-                            <button onClick={settingsPage}>{settings}</button>
-                          )}
-                          {m.error !== "uncertain" && (
-                            <button disabled={!!run} onClick={() => picker(i)}>
-                              {t(
-                                "换模型重试",
-                                "換模型重試",
-                                "Retry with another model",
-                              )}
-                            </button>
-                          )}
-                          <small>
-                            {m.events ?? 0} {t("个事件", "個事件", "events")}
-                          </small>
-                          <button
-                            disabled={!!run || !p || m.error === "uncertain"}
-                            onClick={() =>
-                              send(c, c.messages.slice(0, i), true, true)
-                            }
-                          >
-                            {t(
-                              "非流式重试",
-                              "非串流重試",
-                              "Retry without stream",
-                            )}
-                          </button>
-                        </div>
-                      )}
-                      {!user && !live && (
-                        <details className="diagline">
-                          <summary>
-                            {t(
-                              "诊断与用量",
-                              "診斷與用量",
-                              "Diagnostics and usage",
-                            )}{" "}
-                            {m.cost != null ? " · $" + m.cost.toFixed(6) : ""}
-                          </summary>
-                          <Export
-                            data={diagnostics(m)}
-                            name="Aether-diagnostics"
-                            fail={fail}
-                            t={t}
-                          />
-                        </details>
-                      )}
-                      {!live && (
-                        <div className="actions">
-                          {!user && (
-                            <small>
-                              {m.model} · {m.source} · {m.ms} ms {m.preset}
-                            </small>
-                          )}
-                          {icon("Copy", t("复制", "複製", "Copy"), () =>
-                            navigator.clipboard
-                              .writeText(m.text)
-                              .then(() =>
-                                toast(t("已复制", "已複製", "Copied")),
-                              )
-                              .catch(fail),
-                          )}
-                          {icon(
-                            "Pin",
-                            m.pinned
-                              ? t(
-                                  "取消固定上下文",
-                                  "取消固定上下文",
-                                  "Unpin context",
-                                )
-                              : t("固定上下文", "固定上下文", "Pin context"),
-                            () =>
-                              patch(c.id, {
-                                messages: c.messages.map((v, n) =>
-                                  n === i ? { ...v, pinned: !m.pinned } : v,
-                                ),
-                              }),
-                            !!run,
-                          )}
-                          {m.pinned && (
-                            <small>{t("已固定", "已固定", "Pinned")}</small>
-                          )}
-                          {!user &&
-                            icon(
-                              "ChevronDown",
-                              t(
-                                "用其他模型重新生成",
-                                "使用其他模型重新產生",
-                                "Regenerate with another model",
-                              ),
-                              () => picker(i),
-                              !!run,
-                            )}
-                          {user && i === c.messages.length - 1 && (
-                            <button
-                              disabled={!!run || !p}
-                              onClick={() =>
-                                send(c, c.messages, false, false, true)
-                              }
-                            >
-                              <Icon name="RefreshCw" size={14} />
-                              {t("生成回复", "產生回覆", "Generate reply")}
-                            </button>
-                          )}
-                          {user
-                            ? icon(
-                                "FilePenLine",
-                                t("编辑并分支", "編輯並分支", "Edit in branch"),
-                                () => fork(i, true),
-                                !!run,
-                              )
-                            : icon(
-                                "RefreshCw",
-                                regenerate,
-                                () =>
-                                  send(c, c.messages.slice(0, i), false, true),
-                                !!run || !p,
-                              )}
-                          <button
-                            disabled={!!run}
-                            onClick={() => fork(i)}
-                            title={newBranch}
-                          >
-                            <Icon name="Plus" size={14} />
-                            {newBranch}
-                          </button>
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            </div>
-            {below && (
-              <button
-                className="jump"
-                onClick={() => {
-                  if (list.current)
-                    list.current.scrollTop = list.current.scrollHeight;
-                  follow.current = true;
-                  moreBelow(false);
+            <div className="feed">
+              <div
+                className="messages"
+                role="region"
+                aria-label={t("聊天记录", "聊天記錄", "Chat history")}
+                tabIndex={0}
+                onWheelCapture={(e) => {
+                  if (e.deltaY < 0) follow.current = false;
+                }}
+                onClickCapture={(e) => {
+                  if ((e.target as Element).closest("summary"))
+                    follow.current = false;
+                }}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === "End") {
+                    e.preventDefault();
+                    latestMessage();
+                  } else if (["ArrowUp", "PageUp", "Home"].includes(e.key))
+                    follow.current = false;
+                }}
+                ref={list}
+                aria-busy={currentRun}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  follow.current = atEnd(el);
+                  moreBelow(!follow.current);
                 }}
               >
-                {t("回到底部", "回到底部", "Jump to latest")}
-              </button>
-            )}
+                {!messages.length && (
+                  <div className="empty">
+                    <Icon name="logo" size={34} />
+                    <h2>
+                      {t(
+                        "有什么可以帮你？",
+                        "有什麼可以幫你？",
+                        "How can I help?",
+                      )}
+                    </h2>
+                    {c.folder && <small>{c.folder}</small>}
+                    {!p && (
+                      <button className="link" onClick={() => wizard()}>
+                        {connect}
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="column">
+                  <Recovery
+                    key={c.id}
+                    c={c}
+                    busy={!!run}
+                    fail={fail}
+                    t={t}
+                    resume={(text, run, files) =>
+                      send(
+                        c,
+                        [...c.messages, { role: "user", text }],
+                        false,
+                        false,
+                        true,
+                        { run, files },
+                      )
+                    }
+                  />
+                  {messages.map((m, i) => {
+                    const user = m.role === "user",
+                      live = currentRun && i === messages.length - 1;
+                    return (
+                      <article
+                        key={c.id + "-" + i}
+                        className={user ? "user" : "assistant"}
+                      >
+                        {m.switchNote && (
+                          <div className="switchNote">{m.switchNote}</div>
+                        )}
+                        {m.moreImages?.length ? (
+                          <div className="gallery">
+                            {[m.image, ...m.moreImages].map((src, j) => (
+                              <img key={j} src={src} alt={String(j + 1)} />
+                            ))}
+                          </div>
+                        ) : (
+                          m.image && (
+                            <img
+                              src={m.image}
+                              alt={t("附件", "附件", "Attachment")}
+                            />
+                          )
+                        )}
+                        {(m.thought?.trim() ||
+                          m.hidden ||
+                          (m.usage?.reasoning_tokens ?? 0) > 0) && (
+                          <details
+                            className="reasoning"
+                            open={
+                              d.appearance?.thinking === "open" || undefined
+                            }
+                          >
+                            <summary>
+                              <Icon name="Lightbulb" />
+                              {!m.thought?.trim()
+                                ? t(
+                                    "服务端未提供可读的思考内容",
+                                    "服務端未提供可讀的思考內容",
+                                    "No readable reasoning returned",
+                                  )
+                                : t(
+                                    "服务端返回的思考内容",
+                                    "服務端提供的思考內容",
+                                    "Provider reasoning or summary",
+                                  )}{" "}
+                              {live &&
+                                !m.text &&
+                                d.appearance?.thinking !== "hidden" && (
+                                  <small className="peek">
+                                    {m.thought
+                                      ?.trim()
+                                      .split("\n")
+                                      .pop()
+                                      ?.slice(-90)}
+                                  </small>
+                                )}
+                              {m.thoughtMs != null
+                                ? Math.round(m.thoughtMs / 100) / 10 + " s"
+                                : ""}{" "}
+                              {m.usage?.reasoning_tokens != null
+                                ? m.usage.reasoning_tokens + " tokens"
+                                : ""}
+                            </summary>
+                            {m.thought && (
+                              <button
+                                onClick={() =>
+                                  navigator.clipboard
+                                    .writeText(m.thought!)
+                                    .catch(fail)
+                                }
+                              >
+                                <Icon name="Copy" />
+                                {t(
+                                  "复制思考内容",
+                                  "複製思考內容",
+                                  "Copy reasoning",
+                                )}
+                              </button>
+                            )}
+                            <pre>
+                              {m.thought ||
+                                (!m.hidden &&
+                                  t(
+                                    "仅返回了推理用量，未返回文字或摘要。",
+                                    "僅傳回推理用量，未傳回文字或摘要。",
+                                    "Only the token count was returned, with no text or summary.",
+                                  ))}
+                              {m.hidden
+                                ? t(
+                                    "部分内容已隐藏",
+                                    "部分內容已隱藏",
+                                    "Some content is hidden",
+                                  )
+                                : ""}
+                            </pre>
+                          </details>
+                        )}
+                        {!!m.cut && (
+                          <details>
+                            <summary>
+                              {t(
+                                "上下文摘录",
+                                "上下文摘錄",
+                                "Context excerpts",
+                              )}{" "}
+                              · {m.cut}
+                            </summary>
+                            <pre>{m.outline}</pre>
+                            {m.summaryUsage && (
+                              <small>
+                                {t("摘要用量", "摘要用量", "Summary usage")}{" "}
+                                {JSON.stringify(m.summaryUsage)}
+                              </small>
+                            )}
+                          </details>
+                        )}
+                        {user ? (
+                          <div className="bubble">{m.text}</div>
+                        ) : (
+                          <Answer text={m.text} t={t} fail={fail} />
+                        )}
+                        {!!m.logs?.length && (
+                          <Trail logs={m.logs} t={t} fail={fail} />
+                        )}
+                        {live && m.liveOutput && (
+                          <details className="jobcard" open>
+                            <summary>
+                              PowerShell ·{" "}
+                              {t("实时输出", "即時輸出", "Live output")}
+                            </summary>
+                            <pre>{m.liveOutput.stdout}</pre>
+                            {m.liveOutput.stderr && (
+                              <pre className="danger">
+                                {m.liveOutput.stderr}
+                              </pre>
+                            )}
+                          </details>
+                        )}
+                        {live && m.ask && (
+                          <ApprovalCard
+                            key={m.ask.ticket}
+                            ask={m.ask}
+                            t={t}
+                            fail={fail}
+                          />
+                        )}
+                        {live && !m.text && !m.ask && (
+                          <span className="busy">
+                            {t(
+                              "等待回复…",
+                              "等候回覆…",
+                              "Waiting for a reply…",
+                            )}
+                          </span>
+                        )}
+                        {m.error && (
+                          <div className="diagnostic" role="alert">
+                            <Icon name="AlertTriangle" />
+                            {errorText(m.error, lang)}
+                            {m.retryAt && <RateDelay until={m.retryAt} t={t} />}
+                            {m.error === "empty" && m.thought && (
+                              <small>
+                                {t(
+                                  "只收到思考内容，未收到正文",
+                                  "只收到思考內容，未收到正文",
+                                  "Reasoning only, without message text",
+                                )}
+                              </small>
+                            )}
+                            {m.status === 401 && (
+                              <button onClick={settingsPage}>{settings}</button>
+                            )}
+                            {m.error.startsWith("web_") && (
+                              <button onClick={localApps}>
+                                {t(
+                                  "浏览器设置",
+                                  "瀏覽器設定",
+                                  "Browser settings",
+                                )}
+                              </button>
+                            )}
+                            {m.error !== "uncertain" &&
+                              !m.error.startsWith("web_") && (
+                                <button
+                                  disabled={!!run}
+                                  onClick={() => picker(i)}
+                                >
+                                  {t(
+                                    "换模型重试",
+                                    "換模型重試",
+                                    "Retry with another model",
+                                  )}
+                                </button>
+                              )}
+                            <small>
+                              {m.events ?? 0} {t("个事件", "個事件", "events")}
+                            </small>
+                            <button
+                              disabled={
+                                !!run ||
+                                !p ||
+                                m.error === "uncertain" ||
+                                m.error.startsWith("web_")
+                              }
+                              onClick={() =>
+                                send(c, c.messages.slice(0, i), true, true)
+                              }
+                            >
+                              {t(
+                                "非流式重试",
+                                "非串流重試",
+                                "Retry without stream",
+                              )}
+                            </button>
+                          </div>
+                        )}
+                        {!user && !live && (
+                          <details className="diagline">
+                            <summary>
+                              {t(
+                                "诊断与用量",
+                                "診斷與用量",
+                                "Diagnostics and usage",
+                              )}{" "}
+                              {m.cost != null ? " · $" + m.cost.toFixed(6) : ""}
+                            </summary>
+                            {!m.thought?.trim() &&
+                              !m.hidden &&
+                              !m.usage?.reasoning_tokens && (
+                                <p>
+                                  {t(
+                                    "这条回复没有收到可展示的思考内容。可检查输入区的思考设置和中转支持情况。",
+                                    "這則回覆沒有收到可顯示的思考內容。可檢查輸入區的思考設定與中轉支援情況。",
+                                    "No visible reasoning received. Check the reasoning setting and provider support.",
+                                  )}
+                                </p>
+                              )}
+                            <Export
+                              data={diagnostics(m)}
+                              name="Aether-diagnostics"
+                              fail={fail}
+                              t={t}
+                            />
+                          </details>
+                        )}
+                        {!live && (
+                          <div className="actions">
+                            {!user && (
+                              <small>
+                                {m.model} · {m.source} · {m.ms} ms {m.preset}
+                              </small>
+                            )}
+                            {icon("Copy", t("复制", "複製", "Copy"), () =>
+                              navigator.clipboard
+                                .writeText(m.text)
+                                .then(() =>
+                                  toast(t("已复制", "已複製", "Copied")),
+                                )
+                                .catch(fail),
+                            )}
+                            {icon(
+                              "Pin",
+                              m.pinned
+                                ? t(
+                                    "取消固定上下文",
+                                    "取消固定上下文",
+                                    "Unpin context",
+                                  )
+                                : t("固定上下文", "固定上下文", "Pin context"),
+                              () =>
+                                patch(c.id, {
+                                  messages: c.messages.map((v, n) =>
+                                    n === i ? { ...v, pinned: !m.pinned } : v,
+                                  ),
+                                }),
+                              !!run,
+                            )}
+                            {m.pinned && (
+                              <small>{t("已固定", "已固定", "Pinned")}</small>
+                            )}
+                            {!user &&
+                              icon(
+                                "ChevronDown",
+                                t(
+                                  "用其他模型重新生成",
+                                  "使用其他模型重新產生",
+                                  "Regenerate with another model",
+                                ),
+                                () => picker(i),
+                                !!run,
+                              )}
+                            {user && i === c.messages.length - 1 && (
+                              <button
+                                disabled={!!run || !p}
+                                onClick={() =>
+                                  send(c, c.messages, false, false, true)
+                                }
+                              >
+                                <Icon name="RefreshCw" size={14} />
+                                {t("生成回复", "產生回覆", "Generate reply")}
+                              </button>
+                            )}
+                            {user
+                              ? icon(
+                                  "FilePenLine",
+                                  t(
+                                    "编辑并分支",
+                                    "編輯並分支",
+                                    "Edit in branch",
+                                  ),
+                                  () => fork(i, true),
+                                  !!run,
+                                )
+                              : icon(
+                                  "RefreshCw",
+                                  regenerate,
+                                  () =>
+                                    send(
+                                      c,
+                                      c.messages.slice(0, i),
+                                      false,
+                                      true,
+                                    ),
+                                  !!run || !p,
+                                )}
+                            <button
+                              disabled={!!run}
+                              onClick={() => fork(i)}
+                              title={newBranch}
+                            >
+                              <Icon name="Plus" size={14} />
+                              {newBranch}
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+              {below && (
+                <button className="jump" onClick={latestMessage}>
+                  {t("回到底部", "回到底部", "Jump to latest")}
+                </button>
+              )}
+            </div>
             <section className="compose">
               <div className="entry">
                 {c.image && (
@@ -1772,6 +1915,10 @@ function App() {
                     value={c.search || ""}
                     onChange={(e) => {
                       const search = e.target.value;
+                      if (search === "browser" && !browserName) {
+                        localApps();
+                        return;
+                      }
                       if (
                         !search ||
                         confirm(
@@ -1781,9 +1928,16 @@ function App() {
                             "Allow web access for this chat. Charges may apply. Service",
                           ) +
                             " " +
-                            (search === "native"
-                              ? p?.base
-                              : d.prefs?.endpoint || "SearXNG") +
+                            (search === "browser"
+                              ? browserName +
+                                t(
+                                  " 独立窗口，每次打开与回传网页文字均需确认",
+                                  " 獨立視窗，每次開啟與回傳網頁文字均需確認",
+                                  " in a dedicated window. Opening a page and returning its text require approval",
+                                )
+                              : search === "native"
+                                ? p?.base
+                                : d.prefs?.endpoint || "SearXNG") +
                             " ?",
                         )
                       )
@@ -1795,18 +1949,33 @@ function App() {
                       {t("原生搜索", "原生搜尋", "Native web")}
                     </option>
                     <option value="searx">SearXNG</option>
+                    <option value="browser">
+                      {browserName
+                        ? t("仅用 ", "僅用 ", "Only ") + browserName
+                        : t("配置浏览器", "設定瀏覽器", "Set up browser")}
+                    </option>
                   </select>
-                  {p?.extra?.caps?.[c.model]?.thinking === "yes" && (
+                  {p && p.extra?.caps?.[c.model]?.thinking !== "no" && (
                     <select
                       className="web-choice"
                       disabled={!!run}
                       value={c.effort || ""}
+                      title={t(
+                        "自动沿用供应商设置。手动开启可能增加费用，需模型支持。",
+                        "自動沿用供應商設定。手動開啟可能增加費用，需模型支援。",
+                        "Auto uses provider settings. Explicit reasoning needs model support and may cost more.",
+                      )}
                       aria-label={t("思考强度", "思考強度", "Reasoning effort")}
                       onChange={(e) => patch(c.id, { effort: e.target.value })}
                     >
                       <option value="">
                         {t("思考自动", "思考自動", "Auto reasoning")}
                       </option>
+                      {p.protocol === "claude" && (
+                        <option value="adaptive">
+                          {t("自适应摘要", "自適應摘要", "Adaptive summary")}
+                        </option>
+                      )}
                       <option value="off">
                         {t("思考关", "思考關", "Off")}
                       </option>

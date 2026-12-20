@@ -126,7 +126,16 @@ pub fn pending(db: &Connection, thread: &str, root: &str) -> Result<Vec<String>>
                 open.insert(key, s(&item["name"]).to_string());
             }
             "result"
-                if item["error"].is_null() || matches!(s(&item["error"]), "denied" | "blocked") =>
+                if item["error"].is_null()
+                    || matches!(
+                        s(&item["error"]),
+                        "denied"
+                            | "blocked"
+                            | "web_url"
+                            | "web_domain"
+                            | "web_network"
+                            | "web_redirect"
+                    ) =>
             {
                 open.remove(&key);
             }

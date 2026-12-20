@@ -355,6 +355,7 @@ nav {
   display: none;
 }
 main {
+  min-height: 0;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -393,13 +394,36 @@ header button {
   gap: 0;
   font-size: 12px;
 }
-.messages {
-  flex: 1;
-  overflow: auto;
-  padding: 18px 24px;
-  display: flex;
-  flex-direction: column;
+.feed {
+  flex: 1 1 0;
+  min-height: 0;
+  position: relative;
 }
+.messages {
+  position: absolute;
+  inset: 0;
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
+  overscroll-behavior-y: contain;
+  padding: 18px 24px;
+}
+.messages:focus-visible {
+  outline-offset: -2px;
+}
+.messages .column {
+  display: flow-root;
+}
+.messages .reasoning pre {
+  overflow-wrap: anywhere;
+}
+.messages .reasoning summary {
+  overflow-wrap: anywhere;
+}
+.messages .reasoning small {
+  display: block;
+}
+
 .column,
 .entry {
   width: 100%;
@@ -407,7 +431,7 @@ header button {
   margin: 0 auto;
 }
 .empty {
-  flex: 1;
+  min-height: 100%;
   display: grid;
   place-content: center;
   justify-items: center;
@@ -449,9 +473,11 @@ article.user {
   margin: 0 0 10px;
 }
 .markdown {
-  overflow: auto;
+  display: flow-root;
 }
 .markdown table {
+  display: block;
+  overflow-x: auto;
   border-collapse: collapse;
 }
 .markdown td,
@@ -1014,7 +1040,10 @@ footer {
   border-radius: 18px;
   align-self: center;
   box-shadow: var(--shadow);
-  margin-top: -36px;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 8px;
   z-index: 2;
   background: var(--surface);
 }

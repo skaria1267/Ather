@@ -53,7 +53,7 @@ async fn fetch(mut u: Url) -> Result<(Url, String)> {
         .map_err(|_| "network")?
         .map_err(|_| "network")?;
         if ips.is_empty() || ips.iter().any(|x| !public(x.ip())) {
-            return Err("blocked".into());
+            return Err("web_network".into());
         }
         let c = Client::builder()
             .no_proxy()
@@ -69,9 +69,10 @@ async fn fetch(mut u: Url) -> Result<(Url, String)> {
                 .get("location")
                 .and_then(|s| s.to_str().ok())
                 .ok_or("address")?;
-            let next = valid(u.join(loc).map_err(|_| "address")?.as_str())?;
+            let next = valid(u.join(loc).map_err(|_| "web_redirect")?.as_str())
+                .map_err(|_| "web_redirect")?;
             if next.origin() != u.origin() {
-                return Err("blocked".into());
+                return Err("web_redirect".into());
             }
             u = next;
             continue;

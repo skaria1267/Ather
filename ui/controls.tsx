@@ -361,6 +361,11 @@ export function Export({
 export function diagnostics(m: Message) {
   return {
     protocol: m.protocol,
+    reasoning: {
+      visible: !!m.thought?.trim(),
+      hidden: !!m.hidden,
+      durationMs: m.thoughtMs,
+    },
     model: m.model,
     status: m.status,
     error: m.error,
